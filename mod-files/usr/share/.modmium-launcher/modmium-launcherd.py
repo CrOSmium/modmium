@@ -103,8 +103,6 @@ def launchEnv(): # a complete base env (we may be started by Upstart with almost
 
 def nixInstalled():  # the installer's marker, or a real nix/nix-build in any usual location
   if os.path.exists(NIX_MARKER): return True
-  path = launchEnv()["PATH"]
-  return bool(shutil.which("nix-build", path=path) or shutil.which("nix", path=path))
 
 def nixInstalling():
   return nix_proc is not None and nix_proc.poll() is None
