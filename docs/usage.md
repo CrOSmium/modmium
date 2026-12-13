@@ -30,9 +30,24 @@ To open VT-MOSH via VT-2, press **[Ctrl+Alt+F2]**\* on any menu and login as `ro
 VT-MOSH is a terminal UI (TUI) nearly identical to regular MOSH.
 * Navigation is done with arrow or number keys
 * To return from a submenu to the main menu, either use the given `Exit` button or press **[Ctrl+C]**<br>
-
 > [!tip]
 > You can put a password on MOSH, VT-MOSH, and all VT(s) by running the command `chromeos-setdevpasswd` as `root`.
+
+## Modmium app GUI
+To access the launcher, first use the [user policy editor](user-policy-editor.md) to install the web app.<br>
+Modmium should be in your apps list when pressing the launcher key.
+> [!tip]
+> If it isn't, search "127.0.0.1" and it will show up.
+> It will rename itself to "Modmium" on first launch.
+After installing Nix, there are various features.
+* Running GUI Nix applications (you can find them on [Nix's package search](https://search.nixos.org))
+* Ability to upload a file/folder with a native Linux or Windows executable
+* Steam installer<br>
+> [!NOTE]
+> All GUI applications; OpenGL, Vulkan, and DirectX, are hardware accelerated.
+> While chromebook iGPU's are not powerful, it is still better than pure CPU (which is what Borealis/Crostini offered).
+> To close the Xwayland window the Steam WebUI uses, press **[Ctrl+W]**
+
 ## Troubleshooting
 * Unable to use a modmium recovery image due to FWMP
     * See [./unbricking.md](unbricking.md)
