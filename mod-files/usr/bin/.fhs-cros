@@ -1,0 +1,243 @@
+#!/bin/bash
+# written by fd21d69f9adc05e461ac
+# run non-nix binaries in an FHS environment that places the libraries, fonts,
+# timezone files, etc.. where it expects.
+# nix binaries are treated with patchelf, which is why they work without this.
+set -euo pipefail
+preload=${LD_PRELOAD-}; unset LD_PRELOAD
+[ "$(id -u)" = 0 ] || { echo "fhs-cros: run as root" >&2; exit 1; }
+[ $# -gt 0 ] || { echo "usage: fhs-cros /path/to/program-or-AppImage [args...]" >&2; exit 1; }
+target=$(realpath -s -- "$1" 2>/dev/null)   # absolute, keep symlinks (a program might want its own)
+[ -f "$target" ] || { echo "fhs-cros: $1 is not a file" >&2; exit 1; }
+shift
+
+cache=/usr/local/.nixcache; mkdir -p "$cache"
+root_home=${HOME:-/root}
+user=1000:1000
+uhome=/usr/local/appimage-home
+prefix=/.fhs-cros
+refresh=${STEAM_REFRESH:-}
+
+nb() { # nixpkgs attr -> store path, cached til it gets garbage-collected
+  local c="$cache/$1" p=""
+  [ -z "$refresh" ] && [ -s "$c" ] && p=$(cat "$c")
+  if [ -z "$p" ] || [ ! -e "$p" ]; then
+    p=$(HOME=$root_home nix-build "<nixpkgs>" -A "$1" --no-out-link) || return 1
+    printf '%s\n' "$p" > "$c"
+  fi
+  printf '%s\n' "$p"
+}
+
+# rewrite a buildFHSEnv runner: enter via bwrap-cros, give the new root rw /nix, and turn the single
+# read-only /usr bind into a tmpfs with its subdirs bound back in, so we can bind /usr/local in too.
+# cursed, but it works
+patchRunner() {  # <runner> <output>
+  local usrpatch='if [[ $path == /usr ]]; then ro_mounts+=(--tmpfs /usr); for s in "$i"/*; do if [[ -L $s ]]; then symlinks+=(--symlink "$(readlink "$s")" "/usr/${s##*/}"); else ro_mounts+=(--ro-bind "$s" "/usr/${s##*/}"); fi; done; else ro_mounts+=(--ro-bind "$i" "$path"); fi'
+  sed -e "s|/nix/store/[a-z0-9]*-bubblewrap-[^/ ]*/bin/bwrap|/usr/bin/bwrap-cros|g" \
+    -e "s|--ro-bind /nix /nix|--bind /nix /nix|" \
+    -e "s@ro_mounts+=(--ro-bind \"\$i\" \"\$path\")@$usrpatch@" "$1" > "$2.tmp"
+  grep -q /usr/bin/bwrap-cros "$2.tmp" || { echo "fhs-cros: no bwrap call in $1" >&2; rm -f "$2.tmp"; exit 1; }
+  grep -q 'tmpfs /usr)' "$2.tmp" || { echo "fhs-cros: /usr patch did not apply (runner layout changed?)" >&2; rm -f "$2.tmp"; exit 1; }
+  chmod 755 "$2.tmp"; mv "$2.tmp" "$2"
+}
+
+util=$(nb util-linux.bin)
+dbus=$(nb dbus)
+
+# AppImage (ELF with magic 41 49 02 at byte 8) -> appimage-run, anything else -> the built FHS env
+sig=$(dd if="$target" bs=1 skip=8 count=3 2>/dev/null | od -An -tx1 | tr -dc 0-9a-f)
+case $target:$sig in *.AppImage:*|*:414902) mode=appimage ;; *) mode=fhs ;; esac
+
+if [ "$mode" = appimage ]; then
+  ar=$(nb appimage-run)
+  gen=$cache/appimage-run-cros
+  if [ -n "$refresh" ] || [ ! -x "$gen" ] || [ "$(cat "$gen.src" 2>/dev/null)" != "$ar" ]; then
+    patchRunner "$ar/bin/appimage-run" "$gen"; printf '%s\n' "$ar" > "$gen.src"
+    nix-store --realise --add-root "$cache/appimage-run.root" --indirect "$ar" > /dev/null 2>&1 || true
+  fi
+else
+  [ -x "$target" ] || { echo "fhs-cros: $target is not executable" >&2; exit 1; }
+  envnix=$cache/fhs-cros-env.nix
+  cat > "$envnix" <<'NIXEOF'
+with import <nixpkgs> { };
+buildFHSEnv {
+  name = "fhs-cros-env";
+  # FHS libraries; add here if a program needs one that is missing
+  targetPkgs = p: with p; [
+    alsa-lib libpulseaudio libxkbcommon stdenv.cc.cc.lib zlib
+    glib nss nspr dbus at-spi2-core at-spi2-atk cups expat
+    cairo pango gdk-pixbuf gtk3 glib-networking
+    xorg.libX11 xorg.libXcomposite xorg.libXcursor xorg.libXdamage
+    xorg.libXext xorg.libXfixes xorg.libXi xorg.libXrandr xorg.libXrender
+    xorg.libXtst xorg.libxcb xorg.libXScrnSaver xorg.libxkbfile
+    libdrm mesa libgbm libnotify systemd fontconfig freetype
+    wayland libdecor libglvnd vulkan-loader libGL
+    curl openssl
+    gst_all_1.gstreamer gst_all_1.gst-plugins-base gst_all_1.gst-plugins-good gst_all_1.gst-libav
+  ];
+  runScript = "${writeShellScript "fhs-cros-run" ''exec "$@"''}";
+}
+NIXEOF
+  fhsenv=$(cat "$cache/fhs-cros-env" 2>/dev/null || true)
+  if [ -n "$refresh" ] || [ -z "$fhsenv" ] || [ ! -e "$fhsenv" ] \
+     || [ "$(cat "$cache/fhs-cros-env.src" 2>/dev/null)" != "$(cat "$envnix")" ]; then
+    fhsenv=$(HOME=$root_home nix-build --no-out-link "$envnix") || {
+      echo "fhs-cros: could not build the FHS environment" >&2; exit 1; }
+    printf '%s\n' "$fhsenv" > "$cache/fhs-cros-env"; cp "$envnix" "$cache/fhs-cros-env.src"
+    nix-store --realise --add-root "$cache/fhs-cros-env.root" --indirect "$fhsenv" > /dev/null 2>&1 || true
+  fi
+  gen=$cache/fhs-cros-run
+  if [ -n "$refresh" ] || [ ! -x "$gen" ] || [ "$(cat "$gen.src" 2>/dev/null)" != "$fhsenv" ]; then
+    patchRunner "$fhsenv/bin/fhs-cros-env" "$gen"; printf '%s\n' "$fhsenv" > "$gen.src"
+  fi
+fi
+
+export BWRAP_CROS_ROOT=/run/.fhsroot-fhs-cros # off /usr/local, since we rbind that whole thing below
+export BWRAP_CROS_UTIL=$util/bin
+
+binds=()
+if [ "$mode" = appimage ]; then
+  runtarget=$prefix/${target##*/}
+  binds+=("$target:$runtarget")
+else
+  # /usr is a writable tmpfs now, so bind the host /usr/local onto /usr/local. modmium lives there and
+  # /root/.local points into it, so programs run at their real path. anything else gets bound in place.
+  binds+=("$(readlink -f /usr/local):/usr/local")
+  runtarget=$target
+  case $target in
+    /usr/local/*|/root/.local/*) : ;;
+    /usr/*) echo "fhs-cros: $target is under the FHS's /usr; install it under /usr/local" >&2; exit 1 ;;
+    *) progdir=$(dirname "$target")
+       if [ "$(basename "$progdir")" = bin ]; then approot=$(dirname "$progdir"); else approot=$progdir; fi
+       parent=$(dirname "$approot"); binds+=("$(readlink -f "$parent"):$parent") ;;
+  esac
+fi
+
+# the app's home, bound at $prefix/home. HOME is the host path for the XDG setup below, then it switches
+for d in "" /.cache /.config /.local /.local/share /.local/state /.preload; do
+  mkdir -p "$uhome$d"; chown "$user" "$uhome$d"
+done
+chmod 700 "$uhome"
+binds+=("$(readlink -f "$uhome"):$prefix/home")
+export HOME=$uhome
+unset XDG_CACHE_HOME XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME
+export BWRAP_CROS_USER=$user
+export BWRAP_CROS_GROUPS=$(id -G chronos 2>/dev/null | tr ' ' , || true)
+
+asu=(chroot --userspec="$user")
+[ -n "$BWRAP_CROS_GROUPS" ] && asu+=(--groups="$BWRAP_CROS_GROUPS")
+
+# the user's runtime dir + the wayland socket by full path (it lives in the current one)
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ "${WAYLAND_DISPLAY#/}" = "$WAYLAND_DISPLAY" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
+  export WAYLAND_DISPLAY=$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY
+fi
+if [ -n "${WAYLAND_DISPLAY:-}" ] && ! chroot --userspec="$user" / test -w "$WAYLAND_DISPLAY" 2>/dev/null; then
+  echo "fhs-cros: warning: user $user cannot use the Wayland socket $WAYLAND_DISPLAY" >&2
+fi
+export XDG_RUNTIME_DIR=/run/user/${user%%:*}
+mkdir -p "$XDG_RUNTIME_DIR"; chown "$user" "$XDG_RUNTIME_DIR"; chmod 700 "$XDG_RUNTIME_DIR"
+
+# the user's own session bus (keyring, portals), reused if one's already up
+bus=$XDG_RUNTIME_DIR/appimage-bus
+if ! "${asu[@]}" / "$dbus/bin/dbus-send" --address="unix:path=$bus" --dest=org.freedesktop.DBus \
+    --print-reply / org.freedesktop.DBus.GetId > /dev/null 2>&1; then
+  rm -f "$bus"
+  buscfg=$uhome/.appimage-bus.conf
+  cat > "$buscfg" <<CONF
+<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
+<busconfig>
+  <type>session</type>
+  <listen>unix:path=$bus</listen>
+  <auth>EXTERNAL</auth>
+  <policy context="default">
+    <allow send_destination="*" eavesdrop="true"/>
+    <allow eavesdrop="true"/>
+    <allow own="*"/>
+  </policy>
+</busconfig>
+CONF
+  chown "$user" "$buscfg"
+  "$util/bin/setsid" -f "${asu[@]}" / env XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    "$dbus/bin/dbus-daemon" --config-file="$buscfg" --nofork --nopidfile \
+    > "$uhome/.appimage-bus.log" 2>&1 < /dev/null
+  for _ in $(seq 1 50); do [ -S "$bus" ] && break; sleep 0.1; done
+  [ -S "$bus" ] || echo "fhs-cros: warning: no session bus (see $uhome/.appimage-bus.log)" >&2
+fi
+export DBUS_SESSION_BUS_ADDRESS=unix:path=$bus
+
+# gnome-keyring on that bus, unlocked with a persistent root-only random password
+hasSecrets() {
+  "${asu[@]}" / "$dbus/bin/dbus-send" --address="unix:path=$bus" --dest=org.freedesktop.DBus \
+    --print-reply / org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets 2>/dev/null |
+    grep -q "boolean true"
+}
+if ! hasSecrets; then
+  gk=$(nb gnome-keyring)
+  pwfile=/usr/local/.appimage-keyring-password
+  [ -s "$pwfile" ] || (umask 077; head -c 24 /dev/urandom | base64 | tr -d '\n=' > "$pwfile")
+  "$util/bin/setsid" -f "${asu[@]}" / env HOME="$uhome" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
+    XDG_DATA_HOME="$uhome/.local/share" XDG_CONFIG_HOME="$uhome/.config" \
+    DBUS_SESSION_BUS_ADDRESS="unix:path=$bus" \
+    "$gk/bin/gnome-keyring-daemon" --foreground --unlock --components=secrets \
+    < "$pwfile" > "$uhome/.keyring.log" 2>&1
+  for _ in $(seq 1 50); do hasSecrets && break; sleep 0.1; done
+  hasSecrets || echo "fhs-cros: warning: no keyring on the session bus (see $uhome/.keyring.log)" >&2
+fi
+
+# point the XDG dirs back at the same host directories
+for v in XDG_CACHE_HOME:.cache XDG_CONFIG_HOME:.config XDG_DATA_HOME:.local/share XDG_STATE_HOME:.local/state; do
+  name=${v%%:*}; dir=${!name:-$HOME/${v#*:}}
+  mkdir -p "$dir"
+  binds+=("$(readlink -f "$dir"):$prefix/xdg/$name")
+  export "$name=$prefix/xdg/$name"
+  [ "$name" = XDG_CONFIG_HOME ] && cfgdir=$(readlink -f "$dir")
+done
+
+# the env's /usr is its own, so bind the host's ChromeOS fonts in and aim fontconfig at them
+fc=$cfgdir/fhs-cros-fonts.conf
+[ -d /usr/share/fonts ] && binds+=("/usr/share/fonts:$prefix/fonts")
+printf '%s\n' '<?xml version="1.0"?>' '<!DOCTYPE fontconfig SYSTEM "fonts.dtd">' \
+  "<fontconfig><dir>$prefix/fonts</dir><cachedir>$prefix/xdg/XDG_CACHE_HOME/fontconfig</cachedir></fontconfig>" > "$fc"
+chown "$user" "$fc"
+export FONTCONFIG_FILE=$prefix/xdg/XDG_CONFIG_HOME/fhs-cros-fonts.conf
+
+# ChromeOS audio is CRAS, but the env's ALSA has no plugin for it, so bind the host plugin + libcras +
+# socket in and point the cras type at the bound plugin via ~/.asoundrc (/etc/asound.conf maps default)
+pcmplug=/usr/lib64/alsa-lib/libasound_module_pcm_cras.so
+if [ -f "$pcmplug" ]; then
+  binds+=("$(readlink -f "$pcmplug"):$prefix/alsa/libasound_module_pcm_cras.so")
+  ctlplug=/usr/lib64/alsa-lib/libasound_module_ctl_cras.so
+  [ -f "$ctlplug" ] && binds+=("$(readlink -f "$ctlplug"):$prefix/alsa/libasound_module_ctl_cras.so")
+  [ -e /usr/lib64/libcras.so ] && binds+=("$(readlink -f /usr/lib64/libcras.so):$prefix/alsa/libcras.so")
+  [ -e /run/cras ] && binds+=("/run/cras:/run/cras")
+  export CRAS_SOCKET_DIR=/run/cras
+  export LD_LIBRARY_PATH=$prefix/alsa${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
+  cat > "$uhome/.asoundrc" <<'ARC'
+pcm_type.cras { lib "/.fhs-cros/alsa/libasound_module_pcm_cras.so" }
+ctl_type.cras { lib "/.fhs-cros/alsa/libasound_module_ctl_cras.so" }
+pcm.!default { type cras }
+ctl.!default { type cras }
+ARC
+  chown "$user" "$uhome/.asoundrc"
+fi
+
+export HOME=$prefix/home
+binds+=("/usr/bin/xdg-open:$prefix/bin/xdg-open")
+export PATH=$prefix/bin:$PATH BROWSER=$prefix/bin/xdg-open CROS_OPEN_DBUS_SEND=$dbus/bin/dbus-send
+
+newpre="" i=0
+for f in ${preload//:/ }; do
+  if [ -f "$f" ]; then
+    i=$((i + 1)); n=$i-${f##*/}
+    cp -f "$f" "$uhome/.preload/$n"; chmod 644 "$uhome/.preload/$n"
+    newpre=${newpre:+$newpre:}$prefix/home/.preload/$n
+  else
+    echo "fhs-cros: LD_PRELOAD entry $f not found, left out" >&2
+  fi
+done
+[ -n "$newpre" ] && export BWRAP_CROS_PRELOAD=$newpre
+
+joined=$(IFS=,; printf '%s' "${binds[*]}")
+export BWRAP_CROS_BINDS="$joined${BWRAP_CROS_BINDS:+,$BWRAP_CROS_BINDS}"
+exec "$gen" "$runtarget" "$@"

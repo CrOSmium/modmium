@@ -7,8 +7,8 @@ source /usr/lib/libmosh.sh
 source /etc/profile
 
 # -- policy flags --
-DEVINSTALL_FILE="/mnt/stateful_partition/.devinstall_complete"
-POLTEST_FILE="/mnt/stateful_partition/.policytesttool_setup"
+DEVINSTALL_FILE="$markdir/devinstall_complete"
+POLTEST_FILE="$markdir/policytesttool_setup"
 POLICYFILE="/root/policy.json"
 
 # -- exts to recommend forceinstall
@@ -23,8 +23,8 @@ fail(){
 }
 
 reinstall(){
-  rm -f "$DEVINSTALL_FILE" "$POLTEST_FILE"
-  echo -e "${G}Removed .devinstall_complete and .policytesttool_setup markers.${N}"
+  rm -f "$POLICYFILE"
+  echo -e "${G}Removed policy.json file.${N}"
   sleep 2
   exit
 }
@@ -32,7 +32,7 @@ reinstall(){
 install(){
   clear
   stty echo
-  if [[ -f $POLTEST_FILE ]]; then
+  if [[ -f $POLTEST_FILE && -f $POLICYFILE ]]; then
     echo -e "${G}Setup already completed. Running orchestrator...${N}"
     cd /usr/local/share/policy-test-tool
     /usr/bin/.unhang.sh &
@@ -46,6 +46,7 @@ install(){
   if [[ ! -f $DEVINSTALL_FILE ]]; then
     echo -e "${G}Installing required dependencies...${N}"
     printf 'y\n\nn' | dev_install --reinstall || fail "${R}Could not install dependencies. Connect to the internet first.${N}"
+    mkdir -p $markdir
     ldconfig
     touch $DEVINSTALL_FILE
   fi
@@ -54,7 +55,7 @@ install(){
     echo -e "${G}Installing protobuf-python...${N}"
     emerge protobuf-python || fail "${R}Could not install dependencies. Connect to the internet first.${N}"
   fi
-  
+
   cp /etc/chrome_dev.conf /etc/.chrome_dev.conf
 
   cleanup(){
@@ -111,11 +112,11 @@ EOF
     FORCE_EXTS=1
   fi
 
-
-
   rm -rf /usr/local/share/policy-test-tool
   cp -r /usr/share/.policy-test-tool /usr/local/share/policy-test-tool
+  cp -r /usr/share/.modmium-launcher /usr/local/share/modmium-launcher
   cd /usr/local/share/policy-test-tool
+  start modmium-launcher
 
   echo -e "${B}Extracting important values from policy.json...${N}"
   python policy_dump_converter.py --input-dump /root/policy.json --output-policies extracted.json --policy-user "$email" >/dev/null 2>&1 || fail "${R}Failed to extract policies, do you have a policy.json?${N}"
@@ -123,7 +124,7 @@ EOF
   UBLOCK_FLAG=""
   FORCE_EXTS_FLAG=""
   [[ "$INSTALL_UBLOCK" == "1" ]] && UBLOCK_FLAG="--ublock"
-  [[ "$FORCE_EXTS" == "1" ]] && UBLOCK_FLAG="--force-install-exts $(IFS=,; echo "${found_ids[*]}")"
+  [[ "$FORCE_EXTS" == "1" ]] && FORCE_EXTS_FLAG="--force-install-exts $(IFS=,; echo "${found_ids[*]}")"
 
   echo -e "${B}Building policies.json...${N}"
   python build_policies.py \
@@ -178,8 +179,22 @@ grabpol2(){
 
 grabpol2f(){
   echo -e "Grabbing policies..."
+  if [[ ! -f $DEVINSTALL_FILE ]]; then
+    echo -e "${G}Installing required dependencies...${N}"
+    printf 'y\n\nn' | dev_install --reinstall || fail "${R}Could not install dependencies. Connect to the internet first.${N}"
+    mkdir -p $markdir
+    ldconfig
+    touch $DEVINSTALL_FILE
+  fi
+
+  if [[ -f $DEVINSTALL_FILE ]] && ! python3 -c "import google.protobuf" &>/dev/null; then
+    echo -e "${G}Installing protobuf-python...${N}"
+    emerge protobuf-python || fail "${R}Could not install dependencies. Connect to the internet first.${N}"
+  fi
+
   if ! python /usr/share/.policy-test-tool/decode_policy.py; then
-    echo -e "${R}Unable to decode policies!${N}"
+    fail "${R}Unable to decode policies!${N}"
+  else
     sleep 3
   fi
 }

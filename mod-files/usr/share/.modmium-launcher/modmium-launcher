@@ -1,0 +1,7 @@
+#!/bin/bash
+# written by fd21d69f9adc05e461ac
+
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+[ -x /usr/local/bin/python3 ] || { echo "modmium-launcher: /usr/local/bin/python3 not found (run dev_install)" >&2; exit 1; }
+exec /usr/local/bin/python3 "$here/modmium-launcherd.py"
