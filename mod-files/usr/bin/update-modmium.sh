@@ -100,7 +100,7 @@ askBranch(){
   branchfile="$(cat /.branch)"
   [[ $branchfile ]] || branchfile="stable"
   echo -e "[If you don't know what this means, just press enter]"
-  case $branchfile in 
+  case $branchfile in
     stable)
       echo -ne "Branch of Modmium to install (${B}stable${N}, nightly): "
       ;;
@@ -122,7 +122,7 @@ askBranch(){
     "")
       branch="${branchfile}"
       ;;
-    *) 
+    *)
       branch="${branchreq}"
       ;;
   esac
@@ -144,6 +144,9 @@ dropModFiles() {
   done
   if [[ -d /usr/local/share/policy-test-tool ]]; then
      cp -r modmium/mod-files/usr/share/.policy-test-tool/* /usr/local/share/policy-test-tool
+  fi
+  if [[ -d /usr/local/share/modmium-launcher ]]; then
+    cp -r modmium/mod-files/usr/share/.modmium-launcher/* /usr/local/share/modmium-launcher
   fi
   arch=$(arch | sed 's/_/-/')
   [[ $arch == *"ARM"* ]] && arch=aarch64
