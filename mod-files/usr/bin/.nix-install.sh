@@ -11,7 +11,7 @@ if [ -f "$MARKER" ]; then
   exit 0
 fi
 
-umount -R /nix
+umount -R /nix || true
 rm -rf /nix /usr/local/nix
 mkdir -p /usr/local/tmp /usr/local/nix /nix
 mount --bind /usr/local/nix /nix
