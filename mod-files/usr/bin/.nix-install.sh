@@ -11,9 +11,9 @@ if [ -f "$MARKER" ]; then
   exit 0
 fi
 
-mkdir -p /usr/local/tmp
-mkdir -p /usr/local/nix
-mkdir -p /nix
+umount -R /nix
+rm -rf /nix /usr/local/nix
+mkdir -p /usr/local/tmp /usr/local/nix /nix
 mount --bind /usr/local/nix /nix
 
 groupadd -g 30000 nixbld 2>/dev/null || true
