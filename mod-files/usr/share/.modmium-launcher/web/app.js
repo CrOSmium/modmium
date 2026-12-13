@@ -96,6 +96,8 @@ async function poll() {
 
 function updateBanner(s) {
   f("add-nix").hidden = !s.nix_installed;
+  f("upload").hidden = !s.nix_installed;
+  f("logs").hidden = !s.nix_installed;
   if (s.nix_installed) { banner.hidden = true; return; }
   banner.hidden = false;
   f("nix-install").disabled = s.nix_installing;
