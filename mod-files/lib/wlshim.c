@@ -92,6 +92,7 @@ typedef int (*d_fn)(void *);
 typedef void (*mode_fn)(void *, struct wl_proxy *, uint32_t, int32_t, int32_t, int32_t);
 typedef void (*proxy_fn)(void *, struct wl_proxy *);
 typedef void (*size_fn)(void *, struct wl_proxy *, int32_t, int32_t);
+typedef void (*out_scale_fn)(void *, struct wl_proxy *, int32_t);
 
 #define ARRAY_LEN(a) (sizeof(a) / sizeof((a)[0]))
 
@@ -110,11 +111,11 @@ typedef void (*size_fn)(void *, struct wl_proxy *, int32_t, int32_t);
 #define SURFACE_DAMAGE 2
 #define SURFACE_FRAME 3
 #define SURFACE_DAMAGE_BUFFER 9
-#define SURFACE_SET_OPAQUE_REGION 4
-/* wl_compositor / wl_region (for set_opaque_region) */
-#define COMPOSITOR_CREATE_REGION 1
-#define REGION_ADD 1
-#define REGION_DESTROY 0
+#define SHM_CREATE_POOL 0
+#define SHM_POOL_CREATE_BUFFER 0
+#define SHM_POOL_DESTROY 1
+#define SHM_POOL_RESIZE 2
+#define BUFFER_DESTROY 0
 /* wl_pointer */
 #define POINTER_SET_CURSOR 0
 /* zwp_linux_dmabuf_v1 */
@@ -130,15 +131,15 @@ typedef void (*size_fn)(void *, struct wl_proxy *, int32_t, int32_t);
 #define XDG_OUTPUT_MANAGER_GET_XDG_OUTPUT 1
 /* wl_output.mode flags */
 #define WL_OUTPUT_MODE_CURRENT 1u
+#define CURSOR_BASE_SIZE 24
 
 static marshal_fn real_marshal;
 static class_fn real_class;
 static add_listener_fn real_add_listener;
-static struct wl_proxy *compositor;             
-static const struct wl_interface *region_iface;
 static int debug;
 static int shm_argb;
 static int logical_mode;
+static int write_cursor; /* WLSHIM_WRITE_CURSOR_SIZE */
 static int cursor_frame; /* WLSHIM_CURSOR_FRAME */
 static int touch_stubs; /* WLSHIM_TOUCH_STUBS */
 static int64_t cap_ns; /* frame interval in ns, 0 = no cap */
@@ -181,6 +182,9 @@ __attribute__((constructor)) static void wlshim_init(void) {
 
   const char *lm = getenv("WLSHIM_LOGICAL_MODE");
   logical_mode = lm && *lm && strcmp(lm, "0") != 0;
+
+  const char *wc = getenv("WLSHIM_WRITE_CURSOR_SIZE");
+  write_cursor = wc && *wc && strcmp(wc, "0") != 0;
 
   const char *cc = getenv("WLSHIM_CRAS_CLOEXEC");
   cras_cloexec = !(cc && !strcmp(cc, "0")); /* on unless explicitly 0 */
@@ -234,8 +238,6 @@ static void resolve(void) {
     fprintf(stderr, "wlshim: cannot find libwayland-client symbols\n");
     abort();
   }
-  if (!region_iface)
-    region_iface = (const struct wl_interface *)find_real("wl_region_interface");
 }
 
 /* -- fake proxies --
@@ -535,6 +537,7 @@ struct out_ctx {
   void (*impl[6])(void); /* geometry, mode, done, scale, name, description */
   mode_fn orig_mode;
   proxy_fn orig_done;
+  out_scale_fn orig_scale;
   void *orig_data;
   uint32_t flags;
   int32_t refresh;
@@ -680,6 +683,36 @@ static void out_done_wrap(void *data, struct wl_proxy *out) {
     apply_logical(o);
   if (o && o->orig_done)
     o->orig_done(data, out);
+}
+
+static void write_cursor_size(int32_t scale) {
+  const char *path = getenv("WLSHIM_WRITE_CURSOR_SIZE");
+  if (!path || !*path || !strcmp(path, "0"))
+    return;
+  char tmp[512], buf[32];
+  int n = snprintf(tmp, sizeof tmp, "%s.tmp", path);
+  if (n <= 0 || n >= (int)sizeof tmp)
+    return;
+  int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  if (fd < 0)
+    return;
+  int len = snprintf(buf, sizeof buf, "%d\n", CURSOR_BASE_SIZE * scale);
+  if (len > 0 && write(fd, buf, (size_t)len) == len && rename(tmp, path) == 0) {
+    if (debug)
+      fprintf(stderr, "wlshim: wrote cursor size %d to %s\n",
+          CURSOR_BASE_SIZE * scale, path);
+  } else {
+    unlink(tmp);
+  }
+  close(fd);
+}
+
+static void out_scale_wrap(void *data, struct wl_proxy *out, int32_t factor) {
+  struct out_ctx *o = find_out(out);
+  if (write_cursor && factor > 0)
+    write_cursor_size(factor);
+  if (o && o->orig_scale)
+    o->orig_scale(data, out, factor);
 }
 
 static void xdg_size_wrap(void *data, struct wl_proxy *x, int32_t w, int32_t h) {
@@ -844,15 +877,17 @@ int wl_proxy_add_listener(struct wl_proxy *proxy, void (**impl)(void), void *dat
         t[5] = t[6] = touch_ignore;
         return real_add_listener(proxy, t, data);
       }
-    } else if (logical_mode && !strcmp(cls, "wl_output")) {
+    } else if ((logical_mode || write_cursor) && !strcmp(cls, "wl_output")) {
       struct out_ctx *o = calloc(1, sizeof *o);
       if (o) {
         o->output = proxy;
         memcpy(o->impl, impl, sizeof o->impl);
         o->impl[1] = (void (*)(void))out_mode_wrap;
         o->impl[2] = (void (*)(void))out_done_wrap;
+        o->impl[3] = (void (*)(void))out_scale_wrap;
         o->orig_mode = (mode_fn)impl[1];
         o->orig_done = (proxy_fn)impl[2];
+        o->orig_scale = (out_scale_fn)impl[3];
         o->orig_data = data;
         pthread_mutex_lock(&lock);
         int ok = nouts < MAX_TRACKED;
@@ -951,64 +986,206 @@ static void pace(void *surface, uint32_t op, uintptr_t attach_buffer) {
 
 #define SHM_MAX 256
 
-static void *conv_bufs[SHM_MAX];    /* wl_buffers relabelled XRGB -> ARGB */
-static void *opaque_surfs[SHM_MAX]; /* surfaces already given an opaque region */
+#define POOL_MAX 64
+#define SURF_MAX 128
 
-static void conv_buf_add(void *buf) {
-  pthread_mutex_lock(&lock);
-  for (int i = 0; i < SHM_MAX; i++)
-    if (!conv_bufs[i]) { conv_bufs[i] = buf; break; }
-  pthread_mutex_unlock(&lock);
-}
-static void conv_buf_del(void *buf) {
-  pthread_mutex_lock(&lock);
-  for (int i = 0; i < SHM_MAX; i++)
-    if (conv_bufs[i] == buf) { conv_bufs[i] = NULL; break; }
-  pthread_mutex_unlock(&lock);
-}
-static int conv_buf_has(void *buf) {
-  int r = 0;
-  pthread_mutex_lock(&lock);
-  for (int i = 0; i < SHM_MAX; i++)
-    if (conv_bufs[i] == buf) { r = 1; break; }
-  pthread_mutex_unlock(&lock);
-  return r;
+static struct {
+  void *pool;
+  void *addr;
+  size_t size;
+  int fd;
+  int refs;
+} pools[POOL_MAX];
+
+static struct {
+  void *buf;
+  void *pool;
+  int32_t off, w, h, stride;
+} cbufs[SHM_MAX];
+
+static struct {
+  void *surf;
+  void *buf;
+} surf_buf[SURF_MAX];
+
+static int pool_slot(void *pool) {
+  for (int i = 0; i < POOL_MAX; i++)
+    if (pools[i].pool == pool)
+      return i;
+  return -1;
 }
 
-static void opaque_forget(void *surf) {
+static void pool_map(void *pool, int fd, size_t size) {
+  int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+  if (dup_fd < 0)
+    return;
+  void *addr = size ? mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, dup_fd, 0)
+                    : NULL;
+  if (addr == MAP_FAILED) {
+    close(dup_fd);
+    return;
+  }
+
+  int placed = 0;
   pthread_mutex_lock(&lock);
-  for (int i = 0; i < SHM_MAX; i++)
-    if (opaque_surfs[i] == surf) { opaque_surfs[i] = NULL; break; }
+  for (int i = 0; i < POOL_MAX; i++) {
+    if (!pools[i].pool) {
+      pools[i].pool = pool;
+      pools[i].addr = addr;
+      pools[i].size = size;
+      pools[i].fd = dup_fd;
+      pools[i].refs = 1;
+      placed = 1;
+      break;
+    }
+  }
+  pthread_mutex_unlock(&lock);
+
+  if (!placed) {
+    if (addr)
+      munmap(addr, size);
+    close(dup_fd);
+    if (debug)
+      fprintf(stderr, "wlshim: out of shm pool slots\n");
+  }
+}
+
+static void pool_resize(void *pool, size_t size) {
+  pthread_mutex_lock(&lock);
+  int i = pool_slot(pool);
+  if (i >= 0 && size > pools[i].size) {
+    void *addr = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, pools[i].fd, 0);
+    if (addr != MAP_FAILED) {
+      if (pools[i].addr)
+        munmap(pools[i].addr, pools[i].size);
+      pools[i].addr = addr;
+      pools[i].size = size;
+    }
+  }
   pthread_mutex_unlock(&lock);
 }
-/* record the surface; 1 the first time it is seen (so its region is set once) */
-static int opaque_needed(void *surf) {
-  int need = 1, free_i = -1;
+
+static void pool_unref_locked(int i) {
+  if (i < 0 || --pools[i].refs > 0)
+    return;
+  if (pools[i].addr)
+    munmap(pools[i].addr, pools[i].size);
+  close(pools[i].fd);
+  memset(&pools[i], 0, sizeof pools[i]);
+}
+
+static void pool_destroy(void *pool) {
+  pthread_mutex_lock(&lock);
+  pool_unref_locked(pool_slot(pool));
+  pthread_mutex_unlock(&lock);
+}
+
+static void conv_add(void *buf, void *pool, int32_t off, int32_t w, int32_t h, int32_t stride) {
+  pthread_mutex_lock(&lock);
+  int p = pool_slot(pool);
+  if (p >= 0) {
+    for (int i = 0; i < SHM_MAX; i++) {
+      if (!cbufs[i].buf) {
+        cbufs[i].buf = buf;
+        cbufs[i].pool = pool;
+        cbufs[i].off = off;
+        cbufs[i].w = w;
+        cbufs[i].h = h;
+        cbufs[i].stride = stride;
+        pools[p].refs++;
+        break;
+      }
+    }
+  }
+  pthread_mutex_unlock(&lock);
+}
+
+static void conv_del(void *buf) {
   pthread_mutex_lock(&lock);
   for (int i = 0; i < SHM_MAX; i++) {
-    if (opaque_surfs[i] == surf) { need = 0; break; }
-    if (!opaque_surfs[i] && free_i < 0) free_i = i;
+    if (cbufs[i].buf == buf) {
+      pool_unref_locked(pool_slot(cbufs[i].pool));
+      memset(&cbufs[i], 0, sizeof cbufs[i]);
+      break;
+    }
   }
-  if (need && free_i >= 0) opaque_surfs[free_i] = surf;
   pthread_mutex_unlock(&lock);
-  return need;
 }
 
-/* create_region + region.add(whole) + set_opaque_region + region.destroy, all through the real
- * marshaller so the shim doesn't recurse */
-static void set_opaque(struct wl_proxy *surface) {
-  if (!compositor || !region_iface)
-    return;
-  struct wl_proxy *region = real_marshal(compositor, COMPOSITOR_CREATE_REGION,
-      region_iface, wl_proxy_get_version(compositor), 0, NULL);
-  if (!region)
-    return;
-  real_marshal(region, REGION_ADD, NULL, 0, 0,
-      (int32_t)0, (int32_t)0, (int32_t)INT32_MAX, (int32_t)INT32_MAX);
-  real_marshal(surface, SURFACE_SET_OPAQUE_REGION, NULL, 0, 0, region);
-  real_marshal(region, REGION_DESTROY, NULL, 0, MARSHAL_FLAG_DESTROY);
-  if (debug)
-    fprintf(stderr, "wlshim: set_opaque_region on surface %p\n", (void *)surface);
+static void surf_attach(void *surf, void *buf) {
+  int conv = 0;
+  pthread_mutex_lock(&lock);
+  if (buf) {
+    for (int i = 0; i < SHM_MAX; i++)
+      if (cbufs[i].buf == buf) { conv = 1; break; }
+  }
+  int slot = -1, free_i = -1;
+  for (int i = 0; i < SURF_MAX; i++) {
+    if (surf_buf[i].surf == surf) { slot = i; break; }
+    if (!surf_buf[i].surf && free_i < 0) free_i = i;
+  }
+  if (slot < 0 && conv && free_i >= 0) {
+    slot = free_i;
+    surf_buf[slot].surf = surf;
+  }
+  if (slot >= 0)
+    surf_buf[slot].buf = conv ? buf : NULL;
+  pthread_mutex_unlock(&lock);
+}
+
+static void surf_forget(void *surf) {
+  pthread_mutex_lock(&lock);
+  for (int i = 0; i < SURF_MAX; i++)
+    if (surf_buf[i].surf == surf) { surf_buf[i].surf = surf_buf[i].buf = NULL; break; }
+  pthread_mutex_unlock(&lock);
+}
+
+static void commit_fill(void *surf) {
+  void *addr = NULL;
+  size_t psize = 0;
+  int32_t off = 0, w = 0, h = 0, stride = 0;
+  int p = -1;
+
+  pthread_mutex_lock(&lock);
+  void *buf = NULL;
+  for (int i = 0; i < SURF_MAX; i++)
+    if (surf_buf[i].surf == surf) { buf = surf_buf[i].buf; break; }
+  if (buf) {
+    for (int i = 0; i < SHM_MAX; i++) {
+      if (cbufs[i].buf != buf)
+        continue;
+      p = pool_slot(cbufs[i].pool);
+      if (p >= 0 && pools[p].addr) {
+        addr = pools[p].addr;
+        psize = pools[p].size;
+        off = cbufs[i].off;
+        w = cbufs[i].w;
+        h = cbufs[i].h;
+        stride = cbufs[i].stride;
+        pools[p].refs++;
+      } else {
+        p = -1;
+      }
+      break;
+    }
+  }
+  pthread_mutex_unlock(&lock);
+
+  if (addr && w > 0 && h > 0 && stride >= w * 4 && off >= 0 &&
+      (int64_t)off + (int64_t)(h - 1) * stride + (int64_t)w * 4 <= (int64_t)psize) {
+    uint8_t *base = (uint8_t *)addr + off;
+    for (int32_t y = 0; y < h; y++) {
+      uint8_t *row = base + (int64_t)y * stride;
+      for (int32_t x = 0; x < w; x++)
+        row[x * 4 + 3] = 0xFF;
+    }
+  }
+
+  if (p >= 0) {
+    pthread_mutex_lock(&lock);
+    pool_unref_locked(p);
+    pthread_mutex_unlock(&lock);
+  }
 }
 
 /* -- request interception -- */
@@ -1088,22 +1265,28 @@ void *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t opcode,
        opcode == DMABUF_GET_SURFACE_FEEDBACK))
     return fake_new();
 
-  /* WLSHIM_SHM_ARGB: relabel XRGB8888 create_buffer ARGB8888, then set the
-   * surface opaque (instead of writing alpha, which raced and flickered) */
-  int shm_conv = 0;
+  int shm_conv = 0, pool_new = 0;
   if (shm_argb && cls) {
-    if (!compositor && !strcmp(cls, "wl_compositor"))
-      compositor = proxy;
-    if (!strcmp(cls, "wl_shm_pool") && opcode == 0 && (uint32_t)a[5] == 1) {
-      a[5] = 0;
-      shm_conv = 1; /* XRGB8888 -> ARGB8888 */
-    } else if (!strcmp(cls, "wl_buffer") && opcode == 0) {
-      conv_buf_del(proxy);
-    } else if (is_surface && opcode == SURFACE_ATTACH && a[0] &&
-               conv_buf_has((void *)a[0]) && opaque_needed(proxy)) {
-      set_opaque(proxy);
-    } else if (is_surface && opcode == SURFACE_DESTROY) {
-      opaque_forget(proxy);
+    if (!strcmp(cls, "wl_shm") && opcode == SHM_CREATE_POOL) {
+      pool_new = 1;
+    } else if (!strcmp(cls, "wl_shm_pool")) {
+      if (opcode == SHM_POOL_CREATE_BUFFER && (uint32_t)a[5] == 1) {
+        a[5] = 0;
+        shm_conv = 1;
+      } else if (opcode == SHM_POOL_RESIZE) {
+        pool_resize(proxy, (size_t)a[1]);
+      } else if (opcode == SHM_POOL_DESTROY) {
+        pool_destroy(proxy);
+      }
+    } else if (!strcmp(cls, "wl_buffer") && opcode == BUFFER_DESTROY) {
+      conv_del(proxy);
+    } else if (is_surface) {
+      if (opcode == SURFACE_ATTACH)
+        surf_attach(proxy, (void *)a[0]);
+      else if (opcode == SURFACE_COMMIT)
+        commit_fill(proxy);
+      else if (opcode == SURFACE_DESTROY)
+        surf_forget(proxy);
     }
   }
 
@@ -1116,8 +1299,10 @@ void *wl_proxy_marshal_flags(struct wl_proxy *proxy, uint32_t opcode,
   void *ret = real_marshal(proxy, opcode, iface, version, flags, a[0], a[1],
       a[2], a[3], a[4], a[5], a[6], a[7], a[8], a[9], a[10], a[11]);
 
+  if (pool_new && ret)
+    pool_map(ret, (int)a[1], (size_t)a[2]);
   if (shm_conv && ret)
-    conv_buf_add(ret);
+    conv_add(ret, proxy, (int32_t)a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4]);
 
   /* the frame callback of a cursor surface is completed in add_listener */
   if (cursor_surf && ret && opcode == SURFACE_FRAME)
@@ -1261,3 +1446,4 @@ int connect(int fd, const struct sockaddr *addr, socklen_t len) {
   }
   return r;
 }
+

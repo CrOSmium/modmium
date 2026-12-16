@@ -18,9 +18,11 @@ export WAYLAND_DISPLAY=/run/chrome/wayland-0
 export WINEDEBUG=${WINEDEBUG:-fixme-all,err-waylanddrv}
 
 # cursor setup
-export XCURSOR_PATH=/root/.nix-profile/share/icons
+ADWAITA=$(nix-build '<nixpkgs>' -A adwaita-icon-theme --no-out-link 2>/dev/null | tail -n 1)
+export XCURSOR_PATH=$ADWAITA/share/icons:/root/.nix-profile/share/icons
 export XCURSOR_THEME=Adwaita
-export XCURSOR_SIZE=$(cat $markdir/curSize 2>/dev/null)
+export XCURSOR_SIZE=$(cat /usr/local/.markers/curSize || echo 48)
+export WLSHIM_WRITE_CURSOR_SIZE=$markdir/curSize
 
 # mesa setup
 MESA=$(nix-build '<nixpkgs>' -A mesa --no-out-link | tail -n 1)

@@ -16,6 +16,6 @@ chown root:root /usr/local 2>/dev/null || true # wine refuses a prefix in a dir 
 wl wineboot -u # initialize the prefix
 DXVK=$(nix-build '<nixpkgs>' -A dxvk --no-out-link | tail -n 1)
 sleep 3 # let wineboot settle (timing issue otherwise)
-wl "$DXVK/bin/setup_dxvk.sh" install -p "$WINEPREFIX"
+COLUMNS=80 LINES=24 wl "$DXVK/bin/setup_dxvk.sh" install -p "$WINEPREFIX"
 touch "$mark" # marker, so the launcher knows wine is ready
 echo "Done."

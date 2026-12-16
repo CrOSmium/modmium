@@ -100,17 +100,6 @@ steam(){
   sleep 3
   exit
 }
-cursor(){
-  stty echo
-  echo -e "${P}Current cursor size: ${curSize}${N}"
-  echo -ne "${B}Enter integer cursor size (default 30): ${N}"
-  read -re newSize
-  [[ $newSize =~ ^[0-9]+$ ]] || (echo -e "${R}Invalid input.${N}"; sleep 3; exit)
-  echo $newSize > $markdir/curSize
-  echo -e "${G}Done!${N}"
-  sleep 3
-  exit
-}
 
 menu_reset(){
   if [[ -f $basicMark ]]; then
@@ -129,11 +118,11 @@ menu_reset(){
     steamText="Steam"
   fi
   if [[ -f $basicMark && $(arch) == "x86_64" ]]; then
-    options=("$basicText" "$wineText" "$steamText" "Set cursor size" "Go Back")
-    functions=("basic" "wine" "steam" "cursor" "quit")
+    options=("$basicText" "$wineText" "$steamText" "Go Back")
+    functions=("basic" "wine" "steam" "quit")
   else
-    options=("$basicText" "Set cursor size" "Go Back")
-    functions=("basic" "cursor" "quit")
+    options=("$basicText" "Go Back")
+    functions=("basic" "quit")
   fi
   num_options=${#options[@]}
   menuText=$(cat <<EOF

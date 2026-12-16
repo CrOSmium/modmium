@@ -372,10 +372,10 @@ startdlg.addEventListener("close", () => {
 
 // ---- upload a binary / folder ----
 const updlg = document.getElementById("updlg");
-let upUid = null, upFiles = [], upWineTimer = null;
+let upUid = null, upFiles = [], upWineTimer = null, upDone = false;
 
 document.getElementById("upload").addEventListener("click", () => {
-  upUid = null; upFiles = [];
+  upUid = null; upFiles = []; upDone = false;
   ["u-name"].forEach(i => f(i).value = "");
   f("u-file").value = ""; f("u-dir").value = "";
   for (const id of ["u-chosen", "u-progress", "u-exewrap", "u-wine", "u-log", "u-error"]) f(id).hidden = true;
@@ -390,6 +390,8 @@ f("u-dir").addEventListener("change", e => startUpload([...e.target.files].map(f
 
 async function startUpload(items) {
   if (!items.length) return;
+  if (upUid) api("/api/upload/" + upuid, "/cancel", { method: "POST", body: "{}" });
+  upUid = null;
   if (!f("u-name").value.trim() && items.length === 1) f("u-name").value = items[0].rel.replace(/\.[^.]+$/, "");
   upFiles = items;
   for (const id of ["u-error", "u-wine", "u-log", "u-exewrap"]) f(id).hidden = true; // reset from a prior pick
@@ -423,7 +425,7 @@ async function finishUpload() {
   catch (e) { return showUpErr("couldn't add: " + e.message); }
   if (r.needWine) { f("u-wine").hidden = false; f("u-add").disabled = false; return; }
   if (r.error) return showUpErr(r.error);
-  if (r.app) { await load(); updlg.close(); }
+  if (r.app) { upDone = true; await load(); updlg.close(); }
 }
 
 f("u-winebtn").addEventListener("click", async () => {
@@ -441,7 +443,11 @@ f("u-winebtn").addEventListener("click", async () => {
 });
 
 function showUpErr(msg) { f("u-error").textContent = msg; f("u-error").hidden = false; f("u-add").disabled = false; f("u-progress").hidden = true; }
-updlg.addEventListener("close", () => { clearInterval(upWineTimer); upWineTimer = null; });
+updlg.addEventListener("close", () => {
+  clearInterval(upWineTimer); upWineTimer = null;
+  if (upUid && !upDone) api("/api/upload/" + upUid + "/cancel", { method: "POST", body: "{}"  });
+  upUid = null; upDone = false;
+});
 
 async function persist() {
   apps = await (await api("/api/apps", { method: "POST", body: JSON.stringify(apps) })).json();
