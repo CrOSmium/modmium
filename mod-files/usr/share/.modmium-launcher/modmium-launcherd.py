@@ -464,11 +464,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
         save(clean(load() + [entry]))
       return self.reply(200, json.dumps({"app": entry}))
 
-      m = re.fullmatch(r"/api/upload/([a-f0-9]+)/cancel", path)
-      if m: # discard an unfinished upload so cancelled picks don't pile up
-        updir = os.path.join(UPLOADS, m.group(1))
-        if os.path.dirname(updir) == UPLOADS and os.path.isdir(updir):
-          shutil.rmtree(updir, ignore_errors=True)
+    m = re.fullmatch(r"/api/upload/([a-f0-9]+)/cancel", path)
+    if m: # discard an unfinished upload so cancelled picks don't pile up
+      updir = os.path.join(UPLOADS, m.group(1))
+      if os.path.dirname(updir) == UPLOADS and os.path.isdir(updir):
+        shutil.rmtree(updir, ignore_errors=True)
         return self.reply(200, json.dumps({"ok": True}))
 
     if path == "/api/wine/install":

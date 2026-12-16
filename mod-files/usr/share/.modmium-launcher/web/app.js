@@ -390,7 +390,7 @@ f("u-dir").addEventListener("change", e => startUpload([...e.target.files].map(f
 
 async function startUpload(items) {
   if (!items.length) return;
-  if (upUid) api("/api/upload/" + upuid, "/cancel", { method: "POST", body: "{}" });
+  if (upUid) api("/api/upload/" + upUid + "/cancel", { method: "POST", body: "{}" });
   upUid = null;
   if (!f("u-name").value.trim() && items.length === 1) f("u-name").value = items[0].rel.replace(/\.[^.]+$/, "");
   upFiles = items;
