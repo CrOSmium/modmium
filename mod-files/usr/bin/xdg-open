@@ -1,0 +1,18 @@
+#!/bin/sh
+[ $# -eq 1 ] || { echo "usage: xdg-open URL|FILE" >&2; exit 1; }
+url=$1
+case $url in
+  *:*) ;;
+  *)
+    [ -e "$url" ] || { echo "xdg-open: $url: no such file" >&2; exit 2; }
+    url="file://$(readlink -f "$url" | sed 's/%/%25/g; s/ /%20/g; s/#/%23/g; s/?/%3F/g')" ;;
+esac
+
+ds=${CROS_OPEN_DBUS_SEND:-$(command -v dbus-send)}
+[ -n "$ds" ] || { echo "xdg-open: dbus-send not found" >&2; exit 3; }
+set -- "$ds" --system --print-reply --dest=org.chromium.UrlHandlerService \
+  /org/chromium/UrlHandlerService org.chromium.UrlHandlerServiceInterface.OpenUrl "string:$url"
+if [ "$(id -u)" = 0 ]; then
+  set -- chroot --userspec=1000:1000 / "$@"
+fi
+"$@" > /dev/null || exit 4

@@ -15,6 +15,9 @@ Modmium is a chromeOS modification built to allow the freedom of an unrestricted
 * Custom bootsplashes for those who wish to install them
   * Thanks to Casper1051, Moonstone, and pilgorr for creating the default ones :D
 * Nix installer for developers to easily install packages (You can use `mix` for APT-like syntax!)
+  * WebUI for Nix, Windows, and native Linux applications to be installed, launched, and managed
+    * Requires use of [user policy editor](docs/user-policy-editor.md) to install the web app
+    * Includes Steam
 
 
 
