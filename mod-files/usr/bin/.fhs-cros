@@ -225,6 +225,7 @@ fi
 export HOME=$prefix/home
 binds+=("/usr/bin/xdg-open:$prefix/bin/xdg-open")
 export PATH=$prefix/bin:$PATH BROWSER=$prefix/bin/xdg-open CROS_OPEN_DBUS_SEND=$dbus/bin/dbus-send
+binds+=("/var/lib/timezone/localtime:$prefix/etc/localtime")
 
 newpre="" i=0
 for f in ${preload//:/ }; do
