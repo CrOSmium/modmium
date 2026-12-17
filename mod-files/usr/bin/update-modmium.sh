@@ -145,9 +145,6 @@ dropModFiles() {
   if [[ -d /usr/local/share/policy-test-tool ]]; then
      cp -r modmium/mod-files/usr/share/.policy-test-tool/* /usr/local/share/policy-test-tool
   fi
-  if [[ -d /usr/local/share/modmium-launcher ]]; then
-    cp -r modmium/mod-files/usr/share/.modmium-launcher/* /usr/local/share/modmium-launcher
-  fi
   arch=$(arch | sed 's/_/-/')
   [[ $arch == *"ARM"* ]] && arch=aarch64
   cp modmium/build-utils/lib/minioverride-${arch}.so /lib/minioverride.so

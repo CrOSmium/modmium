@@ -72,14 +72,6 @@ PASSTHROUGH_POLICIES = [
     "RequiredClientCertificateForUser",
 ]
 
-# we force install the modmium-launcher PWA
-# so skids don't have to install it themselves.
-LAUNCHER_WEB_APP = {
-    "url": "http://127.0.0.1:7373/",
-    "default_launch_container": "window",
-    "create_desktop_shortcut": True,
-}
-
 
 def _value_of(entry):
     if isinstance(entry, dict) and "value" in entry:
@@ -311,20 +303,6 @@ def main():
         args.ublock,
         args.force_install_exts,
     )
-
-    # force-install the launcher PWA, merged with any WebAppInstallForceList the org already pushes
-    web_apps = user.get("WebAppInstallForceList", [])
-    if isinstance(web_apps, str): # some exports stringify list policies; parse back to a list
-        try:
-            web_apps = json.loads(web_apps)
-        except ValueError:
-            web_apps = []
-    if not isinstance(web_apps, list):
-        web_apps = []
-    if not any(isinstance(a, dict) and a.get("url") == LAUNCHER_WEB_APP["url"] for a in web_apps):
-        web_apps.append(dict(LAUNCHER_WEB_APP))
-    user["WebAppInstallForceList"] = web_apps
-    print(f"web apps: force-installing the launcher ({LAUNCHER_WEB_APP['url']})", file=sys.stderr)
 
     result = {
         "policy_user": args.email,

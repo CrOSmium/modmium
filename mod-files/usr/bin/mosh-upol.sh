@@ -114,9 +114,7 @@ EOF
 
   rm -rf /usr/local/share/policy-test-tool
   cp -r /usr/share/.policy-test-tool /usr/local/share/policy-test-tool
-  cp -r /usr/share/.modmium-launcher /usr/local/share/modmium-launcher
   cd /usr/local/share/policy-test-tool
-  start modmium-launcher
 
   echo -e "${B}Extracting important values from policy.json...${N}"
   python policy_dump_converter.py --input-dump /root/policy.json --output-policies extracted.json --policy-user "$email" >/dev/null 2>&1 || fail "${R}Failed to extract policies, do you have a policy.json?${N}"
