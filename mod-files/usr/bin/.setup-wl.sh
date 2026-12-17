@@ -34,7 +34,9 @@ basic(){
         sleep 3
         exit
     fi
-  ln -sf /usr/bin/.wl /usr/bin/wl
+  for script in bwrap-cros fhs-cros wl; do
+    ln -sf /usr/bin/.$script /usr/bin/$script
+  done
   source /usr/bin/wl
   echo -e "${B}Installing drivers...${N}"
   mix install adwaita-icon-theme gcc # adwaita for icons, gcc to compile the shim
@@ -51,10 +53,10 @@ basic(){
 }
 wine(){
   if [[ -f $wineMark ]]; then
-        echo -e "${G}Already Installed!${N}"
-        sleep 3
-        exit
-    fi
+    echo -e "${G}Already Installed!${N}"
+    sleep 3
+    exit
+  fi
   echo -e "${B}Installing wine, dxvk...${N}"
   mix install wineWow64Packages.full dxvk # wine, dxvk setup script
   WINEPREFIX=/usr/local/wine64

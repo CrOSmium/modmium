@@ -11,6 +11,12 @@ if [[ -d /usr/local/nix/store ]]; then
 fi
 markdir=/usr/local/.markers
 
+fhs=
+args=()
+for arg in "$@"; do
+ [[ $arg = --fhs ]] && fhs=fhs-cros || args+=("$arg")
+done
+
 # wayland setup
 export XDG_RUNTIME_DIR=/run/user/$(id -u)
 mkdir -p -m 0700 "$XDG_RUNTIME_DIR"
@@ -48,4 +54,4 @@ case "$(basename "$1")" in wine|wine64) export WLSHIM_LOGICAL_MODE=${WLSHIM_LOGI
 # get ALSA to work with CRAS
 export LD_LIBRARY_PATH=/usr/local/cras-lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
-exec "$@"
+exec ${fhs:+"$fhs"} "${args[@]}"
