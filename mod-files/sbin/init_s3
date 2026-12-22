@@ -1,0 +1,85 @@
+#!/bin/bash
+# written by DMD
+
+initmosh=/usr/bin/initmosh.sh
+logfile=/tmp/modboot.log
+fails=0
+
+dbg() {
+  echo "modboot: $*" >> "$logfile" 2>/dev/null || true
+  echo "<6>modboot: $*" > /dev/kmsg 2>/dev/null || true
+}
+
+mkdir -p /tmp
+
+while true; do
+  "$initmosh" &
+  mosh_pid=$!
+
+  (
+    while kill -0 "$mosh_pid" 2>/dev/null; do
+      if [ -f /tmp/handoff ]; then
+        kill "$mosh_pid" 2>/dev/null
+        break
+      fi
+      sleep 0.3
+    done
+  ) &
+  watcher_pid=$!
+
+  wait "$mosh_pid" 2>/dev/null
+  rc=$?
+  kill "$watcher_pid" 2>/dev/null
+  wait "$watcher_pid" 2>/dev/null
+
+  if [ -f "/tmp/handoff" ]; then
+    target_root=$(tr -d '[:space:]' < "/tmp/handoff")
+    rm -f "/tmp/handoff"
+    if [ -n "$target_root" ] && [ -d "$target_root" ]; then
+      dbg "handing off to root ${target_root}, wish you luck!"
+
+      dbg "forcefully killing frecon/udevd (rip skidcon and skiddevd)"
+      pkill -9 -x frecon 2>/dev/null || true
+      pkill -9 -x udevd 2>/dev/null || true
+      pkill -9 -x systemd-udevd 2>/dev/null || true
+      sleep 0.3
+
+      mountpoint -q "$target_root" || mount --bind "$target_root" "$target_root"
+      mkdir -p "$target_root/proc" "$target_root/sys" "$target_root/dev" "$target_root/run" "$target_root/oldroot"
+      mount --move /proc "$target_root/proc"
+      mount --move /sys "$target_root/sys"
+      mount --move /dev "$target_root/dev"
+      mountpoint -q /run && mount --move /run "$target_root/run"
+      mount --make-rprivate /
+      cd "$target_root" || exit 1
+      pivot_root . oldroot
+
+      cd /
+      exec </dev/console >/dev/console 2>&1
+      umount -l /oldroot 2>/dev/null || true
+      rmdir /oldroot 2>/dev/null || true
+
+      if [ -x /sbin/init ]; then
+        exec /sbin/init
+      elif [ -x /init ]; then
+        exec /init
+      else
+        dbg "fatal: no /sbin/init or /init found in $target_root!"
+        kill -9 $$
+      fi
+    fi
+  fi
+
+  if [ "$rc" -ne 0 ]; then
+    fails=$((fails + 1))
+    dbg "$initmosh exited with status $rc (fail #$fails)"
+    dbg "returning by death..."
+  else
+    fails=0
+  fi
+
+  if [ "$fails" -ge 3 ]; then
+    dbg "It's the end of the line for me. But not for you. Fast is what you do best, ain't it? Just keep running. (failed to exec 3x)"
+    kill -9 $$
+  fi
+done

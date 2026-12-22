@@ -1,0 +1,143 @@
+#!/bin/bash
+# written by DMD
+
+initmosh=/usr/bin/initmosh.sh
+logfile=/tmp/modboot.log
+newroot=/tmp/modboot
+loopimg=/tmp/newloop.bin
+loopsize=512M
+
+dbg() {
+  echo "modboot: $*" >> "$logfile" 2>/dev/null || true
+  echo "<6>modboot: $*" > /dev/kmsg 2>/dev/null || true
+}
+
+bincopy() {
+  local bin="$1"
+  local src
+  src=$(command -v "$bin") || { dbg "  $bin: not found, skipping"; return 0; }
+
+  local real
+  real=$(readlink -f "$src" 2>/dev/null) || real="$src"
+
+  if [ "$real" != "$src" ]; then
+    mkdir -p "$newroot$(dirname "$real")"
+    [ -e "$newroot$real" ] || cp -a "$real" "$newroot$real" || dbg "  warn: cp of real target $real for $bin failed"
+    ln -sf "$real" "$newroot/usr/bin/$bin" 2>/dev/null || cp -a "$src" "$newroot/usr/bin/$bin"
+  else
+    cp -a "$src" "$newroot/usr/bin/$bin" || dbg "  warn: cp of $bin failed"
+  fi
+}
+
+mountnewvfs() {
+  local target="${newroot%/}"
+  mkdir -p "$target/proc" "$target/sys" "$target/dev" "$target/run" "$target/var"
+  mount -t proc proc /proc
+  mount -t sysfs sys /sys
+  mount -t devtmpfs dev /dev
+  mkdir -p /dev/pts
+  mount -t devpts devpts /dev/pts
+
+  mount --move /proc "$target/proc"
+  mount --move /sys "$target/sys"
+  mount --move /dev "$target/dev"
+  ln -sf pts/ptmx "$target/dev/ptmx"
+
+  if [ -d /run ] && mountpoint -q /run; then
+    mount --move /run "$target/run"
+  fi
+}
+
+cleanupvfs() {
+  local target="${newroot%/}"
+  umount "$target/dev/pts" 2>/dev/null || true
+  umount -R "$target/run" "$target/dev" "$target/sys" "$target/proc" 2>/dev/null || true
+}
+
+dbg "stage2 started as pid $$"
+dbg "creating loop image $loopimg ($loopsize)"
+truncate -s "$loopsize" "$loopimg"
+
+loopdev=$(losetup -f --show "$loopimg")
+dbg "attached $loopimg to $loopdev"
+
+mkfs.ext4 -F -q "$loopdev"
+mkdir -p "$newroot"
+mount "$loopdev" "$newroot"
+dbg "mounted $loopdev at $newroot"
+
+mkdir -p "$newroot"/{usr/bin,usr/lib,usr/sbin,sbin,bin,lib,lib64,proc,sys,dev,tmp,var,root,oldroot}
+
+bashbin=$(command -v bash)
+cp -a "$bashbin" "$newroot/usr/bin/bash"
+ln -sf /usr/bin/bash "$newroot/bin/bash"
+ln -sf /usr/bin/bash "$newroot/bin/sh"
+
+excludes=(
+  --exclude='firmware'
+  --exclude='locale'
+  --exclude='tmpfiles.d'
+  --exclude='*.a'
+  --exclude='*.la'
+  --exclude='cros_rust_registry'
+  --exclude='pkgconfig'
+)
+
+for libdir in /lib /lib64 /lib32 /usr/lib /usr/lib64 /usr/lib32; do
+  if [ -d "$libdir" ]; then
+    dest="$newroot$libdir"
+    mkdir -p "$dest"
+
+    if command -v tar >/dev/null 2>&1; then
+      tar "${excludes[@]}" -C "$libdir" -cf - . \
+        | tar --no-same-owner -C "$dest" -xf - 2>&1 \
+        | while IFS= read -r line; do
+            dbg "  tar warn: $line"
+          done
+    else
+      cp -a "$libdir"/. "$dest/" 2>&1 \
+        | while IFS= read -r line; do
+            dbg "  cp warn: $line"
+          done
+    fi
+  fi
+done
+
+
+for u in awk sed cat seq grep cut mount tput stty df dd chroot rmdir jq clear tail sync mountpoint dmesg ls whoami lsblk cfdisk cgpt flashrom futility tpm_manager_client device_managment_client touch basename umount switch_root coreutils backlight_tool pivot_root mkdir ln mv cp rm sleep chvt setsid udevadm losetup mkswap swapon blkid lsblk tr basename dirname env readlink stat chmod chown mktemp find evtest timeout; do
+  bincopy "$u"
+done
+
+dbg "copying important initmosh things and init_s3"
+mkdir -p "$newroot/usr/lib"
+mkdir -p "$newroot/etc/"
+cp -a /usr/lib/libmosh-* "$newroot/usr/lib/" 2>&1 | while IFS= read -r line; do dbg "  failed to copy: $line"; done
+cp -a "$initmosh" "${newroot}${initmosh}"
+cp -a /sbin/frecon "${newroot}/sbin/frecon"
+cp -a /sbin/udevd "${newroot}/sbin/udevd"
+cp -RLp /etc/terminfo "${newroot}/etc/terminfo"
+cp -a /sbin/init_s3 "${newroot}/sbin/init_s3"
+chmod +x "$newroot/sbin/init_s3"
+
+if [ ! -x "${newroot}${initmosh}" ]; then
+  dbg "fatal: $initmosh missing or not executable!"
+  cleanupvfs
+  exec /sbin/init.old
+fi
+
+dbg "ok actually booting thanks"
+fails=0
+backlight_tool --set_brightness_percent=75 # can't do this inside initmosh for some reason, not gonna bother fixing
+mountnewvfs
+sleep 2
+mount --make-rprivate /
+cd $newroot
+pivot_root . oldroot
+cd /
+exec </dev/console >/dev/console 2>&1
+mount -t tmpfs -o mode=1777 tmpfs /tmp
+mount -o remount,ro /oldroot
+umount -l /oldroot
+rmdir /oldroot 2>/dev/null
+
+exec /sbin/init_s3

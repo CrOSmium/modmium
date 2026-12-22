@@ -1,0 +1,221 @@
+#!/bin/bash
+# written by DMD
+
+bootbind=/root/.bootbind
+newroot=/tmp/init
+seconds=4
+stage2=/sbin/init_s2
+
+keycode() {
+  case "$1" in
+    ctrl) echo KEY_LEFTCTRL ;;
+    rctrl) echo KEY_RIGHTCTRL ;;
+    alt) echo KEY_LEFTALT ;;
+    ralt) echo KEY_RIGHTALT ;;
+    shift) echo KEY_LEFTSHIFT ;;
+    rshift) echo KEY_RIGHTSHIFT ;;
+    search|meta|super) echo KEY_LEFTMETA ;;
+    esc) echo KEY_ESC ;;
+    tab) echo KEY_TAB ;;
+    space) echo KEY_SPACE ;;
+    enter) echo KEY_ENTER ;;
+    back) echo KEY_BACK ;;
+    forward) echo KEY_FORWARD ;;
+    refresh|reload) echo KEY_REFRESH ;;
+    fullscreen) echo KEY_ZOOM ;;
+    overview) echo KEY_SCALE ;;
+    brightnessdown) echo KEY_BRIGHTNESSDOWN ;;
+    brightnessup) echo KEY_BRIGHTNESSUP ;;
+    mute) echo KEY_MUTE ;;
+    volumedown) echo KEY_VOLUMEDOWN ;;
+    volumeup) echo KEY_VOLUMEUP ;;
+    power|lock|sleep) echo KEY_SLEEP ;;
+    search|launcher) echo KEY_LEFTMETA ;;
+    f1) echo KEY_F1 ;; f2) echo KEY_F2 ;; f3) echo KEY_F3 ;;
+    f4) echo KEY_F4 ;; f5) echo KEY_F5 ;; f6) echo KEY_F6 ;;
+    f7) echo KEY_F7 ;; f8) echo KEY_F8 ;; f9) echo KEY_F9 ;;
+    f10) echo KEY_F10 ;; f11) echo KEY_F11 ;; f12) echo KEY_F12 ;;
+    [a-z]) echo "KEY_$(echo "$1" | tr '[:lower:]' '[:upper:]')" ;;
+    [0-9]) echo "KEY_$1" ;;
+    *) echo "" ;;
+  esac
+}
+
+kbde() {
+  local result
+  result=$(awk '
+    BEGIN { RS=""; FS="\n" }
+    {
+      name=""; handlers="";
+      for (i=1; i<=NF; i++) {
+        if ($i ~ /^N: Name=/) name=$i
+        if ($i ~ /^H: Handlers=/) handlers=$i
+      }
+      if (name ~ /[Kk]eyboard/ && handlers ~ /event[0-9]+/) {
+        match(handlers, /event[0-9]+/)
+        print "/dev/input/" substr(handlers, RSTART, RLENGTH)
+        exit
+      }
+    }
+  ' /proc/bus/input/devices)
+
+  if [ -z "$result" ]; then
+    result=$(awk '
+      BEGIN { RS=""; FS="\n" }
+      {
+        handlers="";
+        for (i=1; i<=NF; i++) {
+          if ($i ~ /^H: Handlers=/) handlers=$i
+        }
+        if (handlers ~ /kbd/ && handlers ~ /event[0-9]+/) {
+          match(handlers, /event[0-9]+/)
+          print "/dev/input/" substr(handlers, RSTART, RLENGTH)
+          exit
+        }
+      }
+    ' /proc/bus/input/devices)
+  fi
+
+  echo "$result"
+}
+
+LOG_FILE=/tmp/modboot.log
+
+dbg() {
+  echo "modboot: $*" >> "$LOG_FILE" 2>/dev/null || true
+  echo "<6>modboot: $*" > /dev/kmsg 2>/dev/null || true
+}
+
+checkbind() {
+  if [ ! -f "$bootbind" ]; then
+    dbg "no $bootbind, skipping"
+    return 1
+  fi
+
+  if ! command -v evtest >/dev/null 2>&1; then
+    dbg "something is seriously wrong if this failed so early"
+    return 1
+  fi
+
+  local want
+  want=$(tr -d '[:space:]' < "$bootbind")
+  if [ -z "$want" ]; then
+    dbg "$bootbind is empty"
+    return 1
+  fi
+  dbg "bootbind wants: $want"
+
+  dbg "input devices visible:"
+  if [ -r /proc/bus/input/devices ]; then
+    while IFS= read -r line; do dbg "  $line"; done < /proc/bus/input/devices
+  else
+    dbg "  (could not read /proc/bus/input/devices)"
+  fi
+
+  local devnode
+  devnode=$(kbde)
+  if [ -z "$devnode" ] || [ ! -c "$devnode" ]; then
+    dbg "no keyboard device node found (devnode='$devnode')"
+    return 1
+  fi
+  dbg "using device: $devnode"
+
+  local IFS='+'
+  local keys=($want)
+  local codes=()
+  local k code
+  for k in "${keys[@]}"; do
+    code=$(keycode "$k")
+    if [ -z "$code" ]; then
+      dbg "unknown key name: $k"
+      return 1
+    fi
+    codes+=("$code")
+  done
+  dbg "required codes: ${codes[*]}"
+
+  local out
+  out=$(timeout "$seconds" evtest "$devnode" 2>&1)
+  dbg "---- raw evtest output ----"
+  while IFS= read -r line; do dbg "  $line"; done <<< "$out"
+  dbg "---- end raw output ----"
+
+  local c missing=0
+  for c in "${codes[@]}"; do
+    if echo "$out" | grep -qE "\($c\).*value [12]"; then
+      dbg "matched: $c"
+    else
+      dbg "missing: $c"
+      missing=1
+    fi
+  done
+
+  if [ "$missing" -ne 0 ]; then
+    dbg "not all keys matched :("
+    return 1
+  fi
+  dbg "all keys matched, proceeding to modboot. yay"
+  return 0
+}
+
+mountpoint -q /proc || mount -t proc proc /proc
+mountpoint -q /sys || mount -t sysfs sysfs /sys
+mountpoint -q /dev || mount -t devtmpfs devtmpfs /dev
+[ -e /dev/fd ] || ln -sf /proc/self/fd /dev/fd
+[ -e /dev/stdin ] || ln -sf /proc/self/fd/0 /dev/stdin
+[ -e /dev/stdout ] || ln -sf /proc/self/fd/1 /dev/stdout
+[ -e /dev/stderr ] || ln -sf /proc/self/fd/2 /dev/stderr
+dbg "dev symlinks: fd=$(readlink -f /dev/fd 2>&1) stdin=$(readlink -f /dev/stdin 2>&1)"
+
+if mountpoint -q /tmp; then
+  dbg "/tmp already a mountpoint somehow (stop touching me!)"
+  mount -o remount,size=600M,exec /tmp 2>&1 | while IFS= read -r line; do dbg "  remount: $line"; done
+else
+  dbg "/tmp is not a mountpoint yet, creating a much cooler /tmp"
+  mount -t tmpfs -o size=600M,exec tmpfs /tmp 2>&1 | while IFS= read -r line; do dbg "  tmpfs mount: $line"; done
+  if mountpoint -q /tmp; then
+    dbg "/tmp is now tmpfs"
+  else
+    dbg "fatal: could not get /tmp onto tmpfs, touching chromeOS instead"
+    exec /sbin/init.old
+  fi
+fi
+dbg "tmp space: $(df -h /tmp 2>&1 | tr '\n' ' ')"
+
+for mod in cros_ec_keyb i2c_hid i2c_hid_acpi hid_generic usbhid atkbd i8042; do
+  modprobe "$mod" 2>/dev/null && dbg "modprobe $mod: loaded" || dbg "modprobe $mod: skip/unavailable"
+done
+
+dbg "waiting for keyboard driver..."
+kbd_wait_ticks=0
+while [ "$kbd_wait_ticks" -lt 75 ]; do
+  if [ -r /proc/bus/input/devices ] && grep -qi 'keyboard' /proc/bus/input/devices 2>/dev/null; then
+    dbg "named keyboard device appeared after $(awk "BEGIN{print $kbd_wait_ticks*0.2}")s"
+    break
+  fi
+  sleep 0.2
+  kbd_wait_ticks=$((kbd_wait_ticks + 1))
+done
+if [ "$kbd_wait_ticks" -ge 75 ]; then
+  dbg "gave up waiting for a named keyboard device after 15s"
+fi
+
+if ! checkbind; then
+  umount /dev 2>/dev/null || true
+  umount /sys 2>/dev/null || true
+  umount /proc 2>/dev/null || true
+  exec /sbin/init.old
+fi
+
+dbg "keybind matched, booting cooler init"
+
+dbg "checking for stage2 at $stage2"
+if [ ! -x "$stage2" ]; then
+  dbg "fatal: $stage2 missing or not executable!"
+  exec /sbin/init.old
+fi
+
+dbg "handing off to stage2"
+exec "$stage2"
+dbg "exec of stage2 failed, just booting chromeos instead"
+exec /sbin/init.old
