@@ -148,6 +148,8 @@ dropModFiles() {
   [[ $arch == *"ARM"* ]] && arch=aarch64
   cp modmium/build-utils/lib/minioverride-${arch}.so /lib/minioverride.so
   cp modmium/build-utils/bin/clearsecbits-${arch} /usr/bin/clearsecbits
+  [[ -f /sbin/init.old ]] || cp -a /sbin/init /sbin/init.old
+  mv modmium/mod-files/sbin/init /sbin/init # very scary! (also, this is done since using cp over init fails)
 }
 
 has_ssh_key() {
