@@ -129,6 +129,7 @@ askBranch(){
 }
 
 dropModFiles() {
+  [[ -f /sbin/init.old ]] || cp -a /sbin/init /sbin/init.old # i hope there doesn't end up being 10000000 compat changes like this one in the future
   modFiles=$(find modmium/mod-files -mindepth 1 -name "*")
   for file in $modFiles; do
     if [[ -d $file ]]; then
@@ -148,7 +149,6 @@ dropModFiles() {
   [[ $arch == *"ARM"* ]] && arch=aarch64
   cp modmium/build-utils/lib/minioverride-${arch}.so /lib/minioverride.so
   cp modmium/build-utils/bin/clearsecbits-${arch} /usr/bin/clearsecbits
-  [[ -f /sbin/init.old ]] || cp -a /sbin/init /sbin/init.old
   mv modmium/mod-files/sbin/init /sbin/init # very scary! (also, this is done since using cp over init fails)
 }
 
