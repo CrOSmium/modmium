@@ -62,3 +62,13 @@ Of note, __before__ flashing the image FWMP must be disabled. To be sure it is, 
 * `modmium.sh` flags:
   * `-u`/`--userkeys`: If you have a USB drive with your own signing keys on them, you can use it. Be sure to plug it into the chromebook before running `modmium.sh`; yes, even the second time (`-b` will be ignored if you pass `-u`.)
   * `-b`/`--backup`: default true, whether or not to create a firmware backup. pass `--nobackup` if you are absolutely certain you don't need one (We recommend you **don't** do this, but if you know what you're doing, we can't stop you).
+* `build-image.sh` flags:
+  * `-i`/`--image`: Path to recovery image (use if not autobuilding) **(default: ' ')**
+  * `-b`/`--board`: Name of board to autobuild (use if not manual building) **(default: ' ')**
+  * `-v`/`--version`:  MILESTONE of version to autobuild (use if not manual building) **(default: ' ')**
+  * `-k`/`--kernver`:  Kernver to sign kernels with (leave blank to not change). **Don't** put a leading 0x0001000 (0x00010007 will not work, 7 will). **(default: ' ')**
+  * `-u`/`--[no]userkeys`:  Whether or not to generate user-made signing keys. If only this flag is passed, then userkeys will be generated without building an image. **(default: false)**
+  * `-ba`,`--[no]backup:`  Whether or not to back up user-made signing keys. Do not disable unless you know what you're doing. **(default: true)**
+  * `-j`/`--json`:  Path to chrome://policy exported json (optional). **(default: ' ')**
+  * `-s`/`--[no]bootsplash`:  Whether or not to install bootsplash(es) in bootsplash/ (optional, requires inkscape). **(default: false)**
+  * `-h`/`--help`:  show the help menu **(default: false)**
