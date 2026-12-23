@@ -8,6 +8,7 @@ source /usr/lib/libmosh.sh
 # -- FUNCTIONS --
 
 togglef(){
+  [[ $updnotapplied -eq 1 ]] && exit 1
   if [[ -f /root/.bootbind ]]; then
     echo -e "Disabling Modboot..."
     mv /root/.bootbind /root/.bootbind.disabled
@@ -53,7 +54,13 @@ chkey(){
 tput civis # :whale:
 
 menu_reset() {
-  menuText="\n-- Modboot Manager [WIP] --\n"
+  if [[ "$(head -n 1 /sbin/init | grep -qx '#!/bin/bash')" ]]; then
+    menuText="\n-- Modboot Manager [WIP] --\n"
+    export updnotapplied=0
+  else
+    menuText="\n${Y}Notice: Please update Modmium again, with the ${G}Update Modmium${N} button in the Manage Modmium menu. The update adding Modboot has not fully applied yet.${N}\n"
+    export updnotapplied=1
+  fi
   if [[ -f /root/.bootbind ]]; then
     curbind="$(cat /root/.bootbind)"
     options=("Toggle Modboot [${G}ENABLED${N}]" "Change Keybind [${curbind}]")
