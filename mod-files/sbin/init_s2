@@ -104,7 +104,7 @@ for libdir in /lib /lib64 /lib32 /usr/lib /usr/lib64 /usr/lib32; do
 done
 
 
-for u in awk sed cat seq grep cut mount tput stty df dd chroot rmdir jq clear tail sync mountpoint dmesg ls whoami lsblk cfdisk cgpt flashrom futility tpm_manager_client device_managment_client touch basename umount switch_root coreutils backlight_tool pivot_root mkdir ln mv cp rm sleep chvt setsid udevadm losetup mkswap swapon blkid lsblk tr basename dirname env readlink stat chmod chown mktemp find evtest timeout; do
+for u in awk sed cat seq grep cut mount tput stty df dd chroot rmdir jq clear pkill tail sync mountpoint dmesg ls whoami lsblk cfdisk cgpt flashrom futility tpm_manager_client device_managment_client touch basename umount switch_root coreutils backlight_tool pivot_root mkdir ln mv cp rm sleep chvt setsid udevadm losetup mkswap swapon blkid lsblk tr basename dirname env readlink stat chmod chown mktemp find evtest timeout; do
   bincopy "$u"
 done
 
