@@ -102,7 +102,16 @@ def apply_user_policies(policies, settings):
     try:
       if isinstance(value, list):
         if value and isinstance(value[0], dict):
-          setattr(wrapper_message, key, json.dumps(value))
+          # A list of dicts is stored one of two ways, depending on the policy's proto wrapper:
+          #   - a plain string field holding the whole list as one JSON string
+          #     (e.g. ManagedBookmarks), or
+          #   - a StringList message whose entries are each a single dict as a JSON string
+          #     (e.g. Printers: wrapper.Printers is a StringList with repeated string entries).
+          field = wrapper_message.DESCRIPTOR.fields_by_name.get(key)
+          if field is not None and field.type == field.TYPE_MESSAGE:
+            getattr(wrapper_message, key).entries.extend(json.dumps(v) for v in value)
+          else:
+            setattr(wrapper_message, key, json.dumps(value))
         else:
           list_field = getattr(wrapper_message, key)
           list_field.entries.extend(value)

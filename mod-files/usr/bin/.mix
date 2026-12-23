@@ -37,7 +37,7 @@ case "$1" in
       for p in "${@:2}"; do
         pkgs+=("nixpkgs.$p")
       done
-        nix-env -iA "${pkgs[@]}"
+      nix-env -iA "${pkgs[@]}"
     fi
     ;;
   search)
@@ -79,14 +79,20 @@ EOF
     ;;
   remove)
     if [ -n "$2" ]; then
-      nix-env -e "$2"
+      for p in "${@:2}"; do
+        nix-env -e "$p"
+      done
       nix-collect-garbage -d
     else
       echo "Usage: mix remove <package>"
     fi
     ;;
+  cleanup)
+    nix-env --delete-generations old
+    nix-store --gc
+    ;;
   *)
-    echo "Usage: mix {install|search|list|revert|repair|upgrade|remove|help} [args]"
+    echo "Usage: mix {install|remove|search|cleanup|list|revert|repair|upgrade|help} [args]"
     exit 1
     ;;
 esac

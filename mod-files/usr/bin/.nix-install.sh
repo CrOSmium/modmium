@@ -11,9 +11,9 @@ if [ -f "$MARKER" ]; then
   exit 0
 fi
 
-mkdir -p /usr/local/tmp
-mkdir -p /usr/local/nix
-mkdir -p /nix
+umount -R /nix || true
+rm -rf /nix /usr/local/nix
+mkdir -p /usr/local/tmp /usr/local/nix /nix
 mount --bind /usr/local/nix /nix
 
 groupadd -g 30000 nixbld 2>/dev/null || true
@@ -23,8 +23,10 @@ for i in $(seq 1 32); do
     -c "Nix build user $i" nixbld$i 2>/dev/null || true
 done
 
-curl -L https://nixos.org/nix/install -o /usr/local/tmp/install.sh && cp /usr/bin/.mix /usr/bin/mix
+curl -L https://nixos.org/nix/install -o /usr/local/tmp/install.sh
 TMPDIR=/usr/local/tmp sh /usr/local/tmp/install.sh
 sync
+
+ln -sf /usr/bin/.mix /usr/bin/mix
 
 touch "$MARKER"

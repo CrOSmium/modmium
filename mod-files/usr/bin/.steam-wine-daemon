@@ -1,0 +1,300 @@
+#!/bin/bash
+# written by fd21d69f9adc05e461ac
+# steam-wine-daemon - runs games for the "wine-cros" Steam compatibility tool.
+#
+# the tool script (inside the Steam sandbox) drops request files into a dir shared with the host.
+# this daemon runs outside the sandbox with the normal wl environment (Wayland Wine, wlshim,
+# Mesa/Vulkan), runs the games with the host Wine, and reports back.
+#
+#   STEAM_HOST_HOME    host path of the Steam home (shows up as /steam-home in the sandbox; required)
+#   STEAM_WINE_DXVK    nix store path of dxvk; installed into the prefix once (set by steam-launch)
+#   STEAM_GAME_XDISPLAY    X display for Proton games (set by steam-launch)
+#   STEAM_GAME_PROTON_LIBS extra library dirs for Proton Wine (set by steam-launch)
+#   STEAM_GAME_REDIRECT_DIR  dir with the steamclient-redirect stand-in DLLs (set by steam-launch)
+#   STEAM_GAME_RUNNER  pfx (default), proton or wine for all games; per game: lines "<appid>" (proton),
+#   "<appid> pfx" or "<appid> wine" in $STEAM_HOST_HOME/proton-apps
+#   $STEAM_HOST_HOME/wine-env  optional KEY=VALUE lines added to every game environment
+set -u
+HOSTHOME=${STEAM_HOST_HOME:?STEAM_HOST_HOME is not set}
+RUN=$HOSTHOME/gamerun
+PREFIX=$HOSTHOME/wineprefix
+DXVK=${STEAM_WINE_DXVK:-}
+# wlshim: games see the compositor logical size as their monitor + keep the CRAS fd across exec
+LOGICAL=1
+CRASCX=1
+MONO=1 # install Wine Mono in the prefix (.NET launchers/games)
+MONOVER=10.4.1
+# Steamworks (DRM, cloud saves): plain Wine has no bridge to the native Steam client, Proton's Wine
+# does (lsteamclient). games whose app id is listed in $HOSTHOME/proton-apps (one id per line), or
+# every game when STEAM_GAME_RUNNER=proton, go through the proton script of the tool below instead
+# of the host Wine.
+PROTONDIR="$HOSTHOME/.local/share/Steam/steamapps/common/Proton - Experimental"
+# runner for every game: pfx (default), proton, or wine (plain host Wine on its own prefix)
+RUNNER=${STEAM_GAME_RUNNER:-pfx}
+# pfx runner: dir with the stand-in DLLs built from steamclient-redirect.c (see
+# steamclient-redirect.nix). they make the host Wine hand Valve's real steamclient(64).dll off to
+# lsteamclient, which is what a game's DRM stub wants to see
+REDIRECTDIR=${STEAM_GAME_REDIRECT_DIR:-}
+
+mkdir -p "$RUN"
+# only one daemon should answer launches: an old one left behind (Steam closed hard) would run games
+# with stale settings, so the newest daemon tells the previous one to stop.
+ME=$RUN/daemon.me
+oldme=
+[ -r "$ME" ] && read -r oldme < "$ME"
+echo $$ > "$ME"
+if [ -n "$oldme" ] && [ "$oldme" != "$$" ]; then kill "$oldme" 2>/dev/null; fi
+rm -f "$RUN"/*.req "$RUN"/*.run "$RUN"/*.tmp "$RUN"/*.kill "$RUN"/*.done "$RUN"/*.pid "$RUN"/*.log 2>/dev/null
+rmdir "$RUN/prefix.lock" 2>/dev/null
+log() { printf '%s %s\n' "$(date +%T)" "$*" >> "$RUN/daemon.log"; }
+log "daemon started, prefix $PREFIX, dxvk ${DXVK:-none}"
+
+# the sandbox sees the Steam home as /steam-home
+trPath() {
+  local s=$1
+  s=${s//\/steam-home\//$HOSTHOME/}
+  if [ "$s" = /steam-home ]; then s=$HOSTHOME; fi
+  printf '%s' "$s"
+}
+
+# Steam recreates the links in ~/.steam every start with the sandbox absolute paths (/steam-home/...),
+# which don't exist out here, and lsteamclient looks for its native lib at ~/.steam/sdk64/steamclient.so.
+# relative links work both inside the sandbox and out here.
+fixSteamLinks() {
+  local l t
+  for l in "$HOSTHOME"/.steam/*; do
+    [ -L "$l" ] || continue
+    t=$(readlink "$l")
+    case $t in
+      /steam-home/*) ln -sfn "..${t#/steam-home}" "$l" ;;
+    esac
+  done
+}
+
+# run a command against the game prefix, as the game itself would see it
+wenv() { env -u DISPLAY HOME="$HOSTHOME" WINEPREFIX="$PREFIX" "$@"; }
+
+# create the prefix and install DXVK once; later requests just wait on the first one
+preparePrefix() {
+  local out=$1
+  while ! mkdir "$RUN/prefix.lock" 2>/dev/null; do sleep 1; done
+  if [ ! -e "$PREFIX/.wine-cros-ready" ]; then
+    echo "wine-cros: creating the Wine prefix $PREFIX (first launch only)" >> "$out"
+    # no Mono/Gecko download prompts while the prefix is created
+    (cd "$HOSTHOME" && wenv WINEDLLOVERRIDES="mscoree,mshtml=" wine wineboot -u) >> "$out" 2>&1
+    wenv wineserver -w >> "$out" 2>&1
+    touch "$PREFIX/.wine-cros-ready"
+  fi
+  if [ -n "$DXVK" ] && [ -x "$DXVK/bin/setup_dxvk.sh" ] && [ ! -e "$PREFIX/.wine-cros-dxvk" ]; then
+    echo "wine-cros: installing DXVK into the prefix" >> "$out"
+    (cd "$HOSTHOME" && wenv COLUMNS=80 LINES=24 "$DXVK/bin/setup_dxvk.sh" install -p "$PREFIX") >> "$out" 2>&1
+    wenv wineserver -w >> "$out" 2>&1
+    # DXVK registers itself as a native override for d3d11 in the prefix
+    if grep -qi '"d3d11"="native' "$PREFIX/user.reg" 2>/dev/null; then
+      echo "wine-cros: DXVK installed" >> "$out"
+      touch "$PREFIX/.wine-cros-dxvk"
+    else
+      echo "wine-cros: WARNING: DXVK does not seem to be installed (no d3d11 override in user.reg); will retry next launch" >> "$out"
+    fi
+  fi
+  # Wine Mono: many launchers and games are .NET programs (FFVII_LAUNCHER.exe, ...)
+  if [ "$MONO" = 1 ] && [ ! -e "$PREFIX/.wine-cros-mono" ]; then
+    local msi="$HOSTHOME/wine-mono.msi" url="https://dl.winehq.org/wine/wine-mono/$MONOVER/wine-mono-$MONOVER-x86.msi"
+    if [ ! -s "$msi" ]; then
+      echo "wine-cros: downloading Wine Mono $MONOVER" >> "$out"
+      if command -v curl >/dev/null 2>&1; then curl -fL --retry 2 -o "$msi.part" "$url" >> "$out" 2>&1
+      elif command -v wget >/dev/null 2>&1; then wget -O "$msi.part" "$url" >> "$out" 2>&1
+      else echo "wine-cros: no curl or wget; put wine-mono-$MONOVER-x86.msi at $msi" >> "$out"; fi
+      [ -s "$msi.part" ] && mv "$msi.part" "$msi" || rm -f "$msi.part"
+    fi
+    if [ -s "$msi" ]; then
+      echo "wine-cros: installing Wine Mono into the prefix" >> "$out"
+      (cd "$HOSTHOME" && wenv WINEDLLOVERRIDES="mscoree=b" wine msiexec /i "$msi" /qn) >> "$out" 2>&1
+      wenv wineserver -w >> "$out" 2>&1
+      if [ -d "$PREFIX/drive_c/windows/mono" ]; then touch "$PREFIX/.wine-cros-mono"; echo "wine-cros: Wine Mono installed" >> "$out"
+      else echo "wine-cros: WARNING: Wine Mono install failed; will retry next launch" >> "$out"; fi
+    else
+      echo "wine-cros: WARNING: no Wine Mono (download failed); .NET programs will not start. Put $msi in place by hand" >> "$out"
+    fi
+  fi
+  rmdir "$RUN/prefix.lock"
+}
+
+run_request() {
+  local id=$1 f="$RUN/$1.run" out="$RUN/$1.log"
+  local cwd= key val kv rc
+  local -a args=() envargs=()
+  while IFS= read -r -d '' key && IFS= read -r -d '' val; do
+    case $key in
+      cwd) cwd=$val ;;
+      arg) args+=("$(trPath "$val")") ;;
+      env) kv=${val%%=*}
+           case $kv in WINEPREFIX|WINELOADER|WINESERVER|WINEDLLPATH|HOME|DISPLAY) continue ;; esac
+           envargs+=("$kv=$(trPath "${val#*=}")") ;;
+    esac
+  done < "$f"
+  rm -f "$f"
+  cwd=$(trPath "$cwd")
+  : > "$out"
+  if [ ${#args[@]} -eq 0 ]; then
+    echo "wine-cros: empty request" >> "$out"; echo 1 > "$RUN/$id.done"; return
+  fi
+  log "request $id: ${args[*]}"
+  # runners: pfx (default, host Wine on the prefix Proton made + Proton's Steamworks bridge), proton
+  # (Proton's own Wine via its proton script) and wine (plain host Wine). proton-apps lines:
+  # "<appid>" or "<appid> pfx"
+  local appid="" kvp use_proton=0 mode=pfx pl pm
+  for kvp in "${envargs[@]}"; do case $kvp in SteamAppId=*) appid=${kvp#SteamAppId=} ;; esac; done
+  case $RUNNER in proton|pfx) use_proton=1; mode=$RUNNER ;; wine) use_proton=0 ;; esac
+  if [ -n "$appid" ]; then
+    pl=$(grep -E "^$appid([[:space:]]|\$)" "$HOSTHOME/proton-apps" 2>/dev/null | head -n 1 || true)
+    if [ -n "$pl" ]; then
+      read -r _ pm <<< "$pl"
+      if [ "$pm" = wine ]; then use_proton=0; else use_proton=1; mode=${pm:-proton}; fi
+    fi
+  fi
+  if [ "$use_proton" = 1 ] && [ ! -x "$PROTONDIR/files/bin/wine" ]; then
+    echo "wine-cros: this needs Proton - Experimental (its Steamworks bridge and Wine prefix), which is not installed in $PROTONDIR." >> "$out"
+    echo "wine-cros: install it in Steam (Library, Tools, Proton - Experimental), then launch the game again." >> "$out"
+    echo 1 > "$RUN/$id.done"; return
+  fi
+  [ "$use_proton" = 1 ] || preparePrefix "$out"
+  (
+    cd "$cwd" 2>/dev/null || cd "$HOSTHOME"
+    # extra vars from $HOSTHOME/wine-env (KEY=VALUE lines), re-read every launch: a way to set
+    # WINEDEBUG, WLSHIM_DEBUG ... without touching the game's Properties dialog
+    local -a extra=()
+    if [ -r "$HOSTHOME/wine-env" ]; then
+      while IFS= read -r line || [ -n "$line" ]; do
+        case $line in ""|"#"*) ;; *=*) extra+=("$line") ;; esac
+      done < "$HOSTHOME/wine-env"
+    fi
+    log "request $id: extra env: ${extra[*]:-none}, logical mode $LOGICAL"
+    # names (not values) of what the game's Properties launch options and Steam handed over
+    log "request $id: launch env: $(for kvp in "${envargs[@]}"; do case ${kvp%%=*} in STEAM*|Steam*|LANG|LC_*) ;; *) printf '%s ' "${kvp%%=*}" ;; esac; done)"
+    # request vars first, then wine-env, then ours: our prefix and home always win
+    if [ "$use_proton" = 1 ]; then
+      log "request $id: Proton runner ($PROTONDIR), app '$appid', mode $mode"
+      fixSteamLinks
+      # Steam names the per-game data directory (its path is already translated above)
+      local compat=
+      for kvp in "${envargs[@]}"; do case $kvp in STEAM_COMPAT_DATA_PATH=*) compat=${kvp#STEAM_COMPAT_DATA_PATH=} ;; esac; done
+      if [ -z "$compat" ]; then compat="$HOSTHOME/.local/share/Steam/steamapps/compatdata/${appid:-0}"; fi
+      mkdir -p "$compat"
+      # Proton's Wine only has the X11 driver here (no winewayland), so use the Xwayland that
+      # steam-launch runs for the Steam window
+      local xd=()
+      if [ -n "${STEAM_GAME_XDISPLAY-}" ]; then xd=(DISPLAY="$STEAM_GAME_XDISPLAY"); else echo "wine-cros: WARNING: no X display known (start Steam with steam-launch)" >> "$out"; fi
+      if [ "$mode" = pfx ] && [ ! -r "$compat/pfx/system.reg" ]; then
+        # let Proton make the prefix itself (it also installs Mono and the Steam files): run a trivial
+        # program through it once, then carry on with the host Wine as usual
+        local mpy; mpy=$(command -v python3 || true)
+        if [ -z "$mpy" ]; then echo "wine-cros: python3 is needed to create the Proton prefix and was not found" >> "$out"; echo 1 > "$RUN/$id.done"; return; fi
+        echo "wine-cros: creating the Proton prefix in $compat/pfx (first launch of this game)" >> "$out"
+        env -u DISPLAY -u WINEPREFIX "${envargs[@]}" HOME="$HOSTHOME" "${xd[@]}" \
+          LD_LIBRARY_PATH="${STEAM_GAME_PROTON_LIBS:+$STEAM_GAME_PROTON_LIBS:}${LD_LIBRARY_PATH-}" \
+          STEAM_COMPAT_DATA_PATH="$compat" PROTON_USE_WOW64=1 \
+          WLSHIM_CRAS_CLOEXEC="$CRASCX" \
+          "$mpy" "$PROTONDIR/proton" waitforexitandrun 'c:\windows\system32\cmd.exe' /c exit >> "$out" 2>&1 || true
+        if [ ! -r "$compat/pfx/system.reg" ]; then
+          echo "wine-cros: Proton did not create the prefix in $compat/pfx; see above" >> "$out"
+          echo 1 > "$RUN/$id.done"; return
+        fi
+        fixSteamLinks
+      fi
+      if [ "$mode" = pfx ]; then
+        # the host Wine (Wayland, nix glibc, so Vulkan and audio work like every other game) on the
+        # prefix Proton created. Proton's steam.exe shim and lsteamclient (the bridge to the native
+        # Steam client) are Wine components, so we grab them from Proton's tree
+        local bridge="$HOSTHOME/proton-bridge" pf="$PROTONDIR/files/lib/wine" ba bf
+        for ba in x86_64-windows i386-windows x86_64-unix; do mkdir -p "$bridge/$ba"; done
+        for bf in lsteamclient.dll steam.exe vrclient.dll vrclient_x64.dll; do
+          for ba in x86_64-windows i386-windows; do
+            if [ -e "$pf/$ba/$bf" ]; then cp -f "$pf/$ba/$bf" "$bridge/$ba/"; fi
+          done
+        done
+        for bf in lsteamclient.so vrclient.so vrclient_x64.so; do
+          if [ -e "$pf/x86_64-unix/$bf" ]; then cp -f "$pf/x86_64-unix/$bf" "$bridge/x86_64-unix/"; fi
+        done
+        # no renamed copies of lsteamclient left in the bridge: we load Valve's real
+        # steamclient(64).dll from the prefix and redirect that instead (below)
+        rm -f "$bridge"/x86_64-windows/steamclient*.dll "$bridge"/i386-windows/steamclient*.dll \
+              "$bridge"/x86_64-unix/steamclient*.so
+        # the stand-ins for tier0_s(64).dll / vstdlib_s(64).dll that steamclient imports: their DllMain
+        # redirects the freshly-loaded steamclient over to lsteamclient
+        local pdrive="$compat/pfx/drive_c/windows" rd
+        if [ -n "$REDIRECTDIR" ] && [ -r "$REDIRECTDIR/x86_64-windows/tier0_s64.dll" ]; then
+          for rd in tier0_s64 vstdlib_s64; do cp -f "$REDIRECTDIR/x86_64-windows/$rd.dll" "$pdrive/system32/"; done
+          if [ -d "$pdrive/syswow64" ]; then
+            for rd in tier0_s vstdlib_s; do cp -f "$REDIRECTDIR/i386-windows/$rd.dll" "$pdrive/syswow64/"; done
+          fi
+        else
+          echo "wine-cros: WARNING: STEAM_GAME_REDIRECT_DIR is not set or empty: games cannot reach Steamworks" >> "$out"
+        fi
+        echo "wine-cros: running the host Wine on the Proton prefix $compat/pfx (app '$appid')" >> "$out"
+        # the Windows user is steamuser, same as Proton: that's where Steam looks for the save files it
+        # syncs (Steam Cloud), not a profile named after the Linux user
+        env -u DISPLAY "${envargs[@]}" "${extra[@]}" HOME="$HOSTHOME" \
+          USER=steamuser LOGNAME=steamuser WINEUSERNAME=steamuser \
+          WINEPREFIX="$compat/pfx" WINEDLLPATH="$bridge" \
+          WINEDLLOVERRIDES="${WINEDLLOVERRIDES:+$WINEDLLOVERRIDES;}dxgi,d3d11,d3d10core=n" \
+          LD_LIBRARY_PATH="${STEAM_GAME_PROTON_LIBS:+$STEAM_GAME_PROTON_LIBS:}${LD_LIBRARY_PATH-}" \
+          STEAM_COMPAT_DATA_PATH="$compat" \
+          WLSHIM_LOGICAL_MODE="$LOGICAL" \
+          WLSHIM_CRAS_CLOEXEC="$CRASCX" \
+          wine 'c:\windows\system32\steam.exe' "${args[@]}" >> "$out" 2>&1 &
+      else
+      local py; py=$(command -v python3 || true)
+      if [ -z "$py" ]; then echo "wine-cros: python3 is needed to run Proton and was not found" >> "$out"; echo 1 > "$RUN/$id.done"; return; fi
+      echo "wine-cros: running through Proton: $PROTONDIR (app '$appid', python $py)" >> "$out"
+      env -u DISPLAY -u WINEPREFIX "${envargs[@]}" "${extra[@]}" HOME="$HOSTHOME" "${xd[@]}" \
+          LD_LIBRARY_PATH="${STEAM_GAME_PROTON_LIBS:+$STEAM_GAME_PROTON_LIBS:}${LD_LIBRARY_PATH-}" \
+          STEAM_COMPAT_DATA_PATH="$compat" \
+          VK_DRIVER_FILES=/usr/share/vulkan/icd.d/intel_icd.x86_64.json VK_ICD_FILENAMES= \
+          VK_LOADER_LAYERS_DISABLE="${VK_LOADER_LAYERS_DISABLE:-~implicit~}" \
+          PROTON_USE_WOW64=1 \
+          PROTON_LOG="${PROTON_LOG:-1}" PROTON_LOG_DIR="$RUN" \
+          WLSHIM_LOGICAL_MODE="$LOGICAL" \
+          WLSHIM_CRAS_CLOEXEC="$CRASCX" \
+          "$py" "$PROTONDIR/proton" waitforexitandrun "${args[@]}" >> "$out" 2>&1 &
+      fi
+    else
+    env -u DISPLAY "${envargs[@]}" "${extra[@]}" HOME="$HOSTHOME" WINEPREFIX="$PREFIX" \
+        WLSHIM_LOGICAL_MODE="$LOGICAL" \
+        WLSHIM_CRAS_CLOEXEC="$CRASCX" \
+        wine "${args[@]}" >> "$out" 2>&1 &
+    fi
+    wpid=$!
+    echo "$wpid" > "$RUN/$id.pid"
+    wait "$wpid"; rc=$?
+    # also wait for anything the game started (launchers etc.)
+    if [ "$use_proton" != 1 ]; then wenv wineserver -w >> "$out" 2>&1
+    elif [ "$mode" = pfx ]; then env -u DISPLAY HOME="$HOSTHOME" WINEPREFIX="$compat/pfx" wineserver -w >> "$out" 2>&1; fi
+    echo "wine-cros: exit code $rc" >> "$out"
+    # keep a copy, since the launching side deletes the log the moment the request is done
+    mkdir -p "$RUN/history" && cp "$out" "$RUN/history/$id.log"
+    ls -t "$RUN"/history/*.log 2>/dev/null | tail -n +11 | while read -r old; do rm -f "$old"; done
+    echo "$rc" > "$RUN/$id.done"
+  )
+  log "request $id finished"
+}
+
+while :; do
+  cur=; read -r cur < "$ME" 2>/dev/null
+  if [ "$cur" != "$$" ]; then log "a newer daemon took over, exiting"; exit 0; fi
+  touch "$RUN/alive"
+  for r in "$RUN"/*.req; do
+    [ -e "$r" ] || continue
+    id=$(basename "$r" .req)
+    mv "$r" "$RUN/$id.run" || continue
+    run_request "$id" &
+  done
+  for k in "$RUN"/*.kill; do
+    [ -e "$k" ] || continue
+    id=$(basename "$k" .kill); rm -f "$k"
+    log "kill request for $id"
+    if [ -r "$RUN/$id.pid" ]; then kill "$(cat "$RUN/$id.pid")" 2>/dev/null; fi
+    wenv wineserver -k 2>/dev/null
+  done
+  sleep 0.3
+done
