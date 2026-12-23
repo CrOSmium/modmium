@@ -57,7 +57,7 @@ tput civis # :whale:
 
 menu_reset() {
   if grep -Iq . /sbin/init; then
-    menuText="\n-- Modboot Manager [WIP] --\n"
+    menuText="\nModboot Manager [WIP]\n"
     export updnotapplied=0
   else
     menuText="\n${Y}Notice: Please update Modmium again, with the ${G}Update Modmium${N} button in the Manage Modmium menu (the one right before this). The update adding Modboot has not fully applied yet.${N}\n"
