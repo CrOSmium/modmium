@@ -38,30 +38,38 @@ while true; do
     if [ -n "$target_root" ] && [ -d "$target_root" ]; then
       dbg "handing off to root ${target_root}, wish you luck!"
 
-      dbg "forcefully killing frecon/udevd (rip skidcon and skiddevd)"
-      pkill -9 -x frecon 2>/dev/null || true
-      pkill -9 -x udevd 2>/dev/null || true
-      pkill -9 -x systemd-udevd 2>/dev/null || true
-      sleep 0.3
-
       mountpoint -q "$target_root" || mount --bind "$target_root" "$target_root"
+      dbg "self-bind: $(mountpoint -q "$target_root" && echo ok || echo FAILED)"
+
       mkdir -p "$target_root/proc" "$target_root/sys" "$target_root/dev" "$target_root/run" "$target_root/oldroot"
       mount --move /proc "$target_root/proc"
       mount --move /sys "$target_root/sys"
       mount --move /dev "$target_root/dev"
       mountpoint -q /run && mount --move /run "$target_root/run"
-      mount --make-rprivate /
-      cd "$target_root" || exit 1
-      pivot_root . oldroot
+
+      mount --make-rprivate /; dbg "make-rprivate: rc=$?"
+      cd "$target_root" || { dbg "fatal: cd to target_root failed"; exit 1; }
+      dbg "cwd now: $(pwd)"
+
+      pivot_root . oldroot; dbg "pivot_root: rc=$?"
 
       cd /
       exec </dev/console >/dev/console 2>&1
+
+      dbg "forcefully killing frecon/udevd (rip skidcon and skiddevd)"
+      pkill -9 -x frecon 2>/dev/null || true
+      pkill -9 -x udevd 2>/dev/null || true
+      pkill -9 -x systemd-udevd 2>/dev/null || true
+
       umount -l /oldroot 2>/dev/null || true
       rmdir /oldroot 2>/dev/null || true
-
+      
+      # todo: allow a second file to point to where init will be
       if [ -x /sbin/init ]; then
+        dbg "exec'ing /sbin/init now"
         exec /sbin/init
       elif [ -x /init ]; then
+        dbg "exec'ing /init now"
         exec /init
       else
         dbg "fatal: no /sbin/init or /init found in $target_root!"
