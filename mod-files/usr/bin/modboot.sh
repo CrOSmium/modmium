@@ -54,7 +54,7 @@ chkey(){
 tput civis # :whale:
 
 menu_reset() {
-  if [[ "$(head -n 1 /sbin/init | grep -qx '#!/bin/bash')" ]]; then
+  if grep -Iq . /sbin/init; then
     menuText="\n-- Modboot Manager [WIP] --\n"
     export updnotapplied=0
   else
