@@ -32,6 +32,8 @@ toggle(){
 
 chkeyf(){
   echo -e "What keybind would you like to use to start Modboot? [Example: ctrl+alt+t]\nYour current keybind is '$(cat /root/.bootbind)'\n"
+  stty echo
+  tput cnorm
   echo -ne "Keybind: "
   read -re keybind
   echo "$keybind" > /root/.bootbind
