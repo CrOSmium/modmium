@@ -501,6 +501,10 @@ toggleEnrollment(){
   runscript /usr/bin/toggle-enrollment.sh
 }
 
+mgmodboot(){
+  runscript /usr/bin/modboot.sh
+}
+
 localAcc(){
   runscriptnoroot /usr/bin/localacc.sh
 }
@@ -522,8 +526,8 @@ fi
 menu_reset() {
   menuText="\nModmium Manager\n"
   [[ $unconverted_fs == $FLAGS_TRUE ]] && menuText="\nModmium Manager\n\nNOTICE: ${Y}You are running Modmium on ${R}ext2${Y}, the next time you change your ChromeOS version, you will be upgraded to ${G}ext4${Y}.${N}\n"
-  options=("${G}Update Modmium${N}" "${Y}Change ChromeOS Version${N}" "${D}Modules${N}" "${B}Change Shell${N}" "${R}Change Source Repository${N}" "${Y}Swap Boot Priority${N}" "${Y}Toggle Enrollment${N}" "Add Local Account" "Feature Toggles" "Exit")
-  functions=("updateModmium" "installCros" "modules" "changeShell" "changeRepo" "toggleBootPriority" "toggleEnrollment" "localAcc" "features" "quit")
+  options=("${G}Update Modmium${N}" "${Y}Change ChromeOS Version${N}" "${D}Modules${N}" "${B}Manage Modboot${N}" "${Y}Change Shell${N}" "${R}Change Source Repository${N}" "${Y}Swap Boot Priority${N}" "${Y}Toggle Enrollment${N}" "Add Local Account" "Feature Toggles" "Exit")
+  functions=("updateModmium" "installCros" "modules" "mgmodboot" "changeShell" "changeRepo" "toggleBootPriority" "toggleEnrollment" "localAcc" "features" "quit")
   num_options=${#options[@]}
 }
 

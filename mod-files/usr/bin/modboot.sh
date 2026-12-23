@@ -60,7 +60,7 @@ menu_reset() {
     menuText="\n-- Modboot Manager [WIP] --\n"
     export updnotapplied=0
   else
-    menuText="\n${Y}Notice: Please update Modmium again, with the ${G}Update Modmium${N} button in the Manage Modmium menu. The update adding Modboot has not fully applied yet.${N}\n"
+    menuText="\n${Y}Notice: Please update Modmium again, with the ${G}Update Modmium${N} button in the Manage Modmium menu (the one right before this). The update adding Modboot has not fully applied yet.${N}\n"
     export updnotapplied=1
   fi
   if [[ -f /root/.bootbind ]]; then

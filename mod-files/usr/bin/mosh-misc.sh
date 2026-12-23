@@ -47,9 +47,6 @@ erevert(){
 prenix(){
   runscript /usr/bin/nix-preinstall.sh
 }
-mgmodboot(){
-  runscript /usr/bin/modboot.sh
-}
 tilingWm(){
   runscript /usr/bin/ashland.sh
 }
@@ -60,8 +57,8 @@ credits(){
 tput civis # :whale:
 
 menu_reset() {
-  options=("Modify Bootsplash" "Open Cr3nroll" "${R}Emergency Revert${N}" "Manage Nix" "Manage Modboot" "Manage Ashland" "Credits" "Go back")
-  functions=("modsplash"  "cr3nroll" "erevert" "prenix" "mgmodboot" "tilingWm" "credits" "quit")
+  options=("Modify Bootsplash" "Open Cr3nroll" "${R}Emergency Revert${N}" "Manage Nix" "Manage Ashland" "Credits" "Go back")
+  functions=("modsplash"  "cr3nroll" "erevert" "prenix" "tilingWm" "credits" "quit")
   num_options=${#options[@]}
 }
 
