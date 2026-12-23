@@ -21,6 +21,7 @@ togglef(){
     fi
   fi 
   sleep 0.8
+  sync;sync
   echo -e "Done, returning to menu..."
   sleep 1
 }
@@ -40,6 +41,7 @@ chkeyf(){
   echo "$keybind" > /root/.bootbind
   echo -e "Keybind has been set to '${keybind}'!"
   sleep 1
+  sync;sync
   echo -e "Returning to menu..."
   sleep 0.8
 }
