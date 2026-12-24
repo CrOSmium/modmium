@@ -40,13 +40,7 @@ while true; do
 
       mountpoint -q "$target_root" || mount --bind "$target_root" "$target_root"
       dbg "self-bind: $(mountpoint -q "$target_root" && echo ok || echo FAILED)"
-
-      mkdir -p "$target_root/proc" "$target_root/sys" "$target_root/dev" "$target_root/run" "$target_root/oldroot"
-      mount --move /proc "$target_root/proc"
-      mount --move /sys "$target_root/sys"
-      mount --move /dev "$target_root/dev"
-      mountpoint -q /run && mount --move /run "$target_root/run"
-
+      mkdir -p "$target_root/oldroot"
       mount --make-rprivate /; dbg "make-rprivate: rc=$?"
       cd "$target_root" || { dbg "fatal: cd to target_root failed"; exit 1; }
       dbg "cwd now: $(pwd)"
@@ -61,9 +55,11 @@ while true; do
       pkill -9 -x udevd 2>/dev/null || true
       pkill -9 -x systemd-udevd 2>/dev/null || true
 
-      umount -l /oldroot 2>/dev/null || true
+      for m in proc sys dev run; do
+        umount -l "/oldroot/$m" 2>/dev/null || true
+      done
       rmdir /oldroot 2>/dev/null || true
-      
+
       # todo: allow a second file to point to where init will be
       if [ -x /sbin/init ]; then
         dbg "exec'ing /sbin/init now"
