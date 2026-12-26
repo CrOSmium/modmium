@@ -2,7 +2,7 @@
 
 *Created by [CrOSmium](https://crosmium.dev) and [crosbreaker](https://crosbreaker.com)*
 
-Modmium is a chromeOS modification built to allow the freedom of an unrestricted device on a managed device.
+Modmium is a chromeOS modification built to allow the freedom of an unrestricted device on a managed device<sup>*</sup>.
 
 ## Features
 * Reports as verified in the Google Admin Console (GAC)
@@ -27,7 +27,11 @@ Modmium is a chromeOS modification built to allow the freedom of an unrestricted
 * To install modmium, see [docs/installation.md](docs/installation.md)
 * To learn other usage instructions (policy editors, MOSH, etc..), see [docs/usage.md](docs/usage.md)
 
+
 # Support
 If you need any kind of support, please join the [crosbreaker discord server](https://discord.crosbreaker.com) for help.
 
 ------------
+
+<sub><sup>*</sup>Modmium does not strictly require a managed device to install/use, you can use all of Modmium's general features on a non-managed device too.</sub>
+
